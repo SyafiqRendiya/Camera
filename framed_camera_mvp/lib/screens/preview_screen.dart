@@ -449,7 +449,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
               thumbColor: const Color(0xFFFACC15),
               inactiveTrackColor: Colors.white24,
               trackHeight: 2.5,
-              overlayRadius: 12,
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
             ),
             child: Slider(
               value: value,
