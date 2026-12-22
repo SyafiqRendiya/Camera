@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
-import '../models/framing_state.dart';
+import '../models/camera_models.dart';
 import '../utils/image_processor.dart';
 
 class PreviewScreen extends StatefulWidget {
@@ -21,7 +21,7 @@ class PreviewScreen extends StatefulWidget {
 }
 
 class _PreviewScreenState extends State<PreviewScreen> {
-  int _activeTab = 0; // 0: Looks, 1: Adjust, 2: Effects, 3: Frames
+  int _activeTab = 0;
   FilmLook _selectedLook = FilmLook.portra;
   FrameStyle _selectedFrame = FrameStyle.none;
   double _warmth = 0.08;
@@ -102,9 +102,9 @@ class _PreviewScreenState extends State<PreviewScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0D0D0F),
+      backgroundColor: const Color(0xFF0A0A0C),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0D0D0F),
+        backgroundColor: const Color(0xFF0A0A0C),
         elevation: 0,
         leading: IconButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -115,7 +115,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
           style: const TextStyle(
             fontSize: 15.5,
             fontWeight: FontWeight.w700,
-            letterSpacing: 0.3,
           ),
         ),
         centerTitle: true,
@@ -123,10 +122,12 @@ class _PreviewScreenState extends State<PreviewScreen> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton(
-              onPressed: (_renderedBytes == null || _isSaving) ? null : _saveToGallery,
+              onPressed: (_renderedBytes == null || _isSaving)
+                  ? null
+                  : _saveToGallery,
               style: FilledButton.styleFrom(
                 backgroundColor: const Color(0xFFFACC15),
-                foregroundColor: const Color(0xFF0D0D0F),
+                foregroundColor: const Color(0xFF0A0A0C),
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 minimumSize: const Size(0, 34),
               ),
@@ -136,11 +137,11 @@ class _PreviewScreenState extends State<PreviewScreen> {
                       height: 14,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: Color(0xFF0D0D0F),
+                        color: Color(0xFF0A0A0C),
                       ),
                     )
                   : const Text(
-                      'Simpan',
+                      'Save',
                       style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                     ),
             ),
@@ -149,7 +150,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
       ),
       body: Column(
         children: [
-          // Area Preview Foto (tahan untuk Before/After)
           Expanded(
             child: GestureDetector(
               onTapDown: (_) => setState(() => _showOriginal = true),
@@ -161,15 +161,9 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   Padding(
                     padding: const EdgeInsets.all(16),
                     child: _showOriginal
-                        ? Image.file(
-                            File(widget.imagePath),
-                            fit: BoxFit.contain,
-                          )
+                        ? Image.file(File(widget.imagePath), fit: BoxFit.contain)
                         : (_renderedBytes != null
-                            ? Image.memory(
-                                _renderedBytes!,
-                                fit: BoxFit.contain,
-                              )
+                            ? Image.memory(_renderedBytes!, fit: BoxFit.contain)
                             : const SizedBox.shrink()),
                   ),
                   if (_isDeveloping)
@@ -215,7 +209,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        _showOriginal ? 'BEFORE (RAW)' : 'Tahan foto untuk Before/After',
+                        _showOriginal ? 'BEFORE' : 'Hold for Before / After',
                         style: const TextStyle(fontSize: 11, color: Colors.white70),
                       ),
                     ),
@@ -224,18 +218,15 @@ class _PreviewScreenState extends State<PreviewScreen> {
               ),
             ),
           ),
-
-          // Panel Kontrol Tab (Looks / Adjust / Effects / Frames)
           Container(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             decoration: const BoxDecoration(
-              color: Color(0xFF16161A),
+              color: Color(0xFF141418),
               borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Tab Bar
                 Row(
                   children: [
                     _buildTab('Looks', 0),
@@ -288,7 +279,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
 
   Widget _buildActivePanel() {
     switch (_activeTab) {
-      case 0: // Looks
+      case 0:
         return ListView.separated(
           scrollDirection: Axis.horizontal,
           itemCount: FilmLook.values.length,
@@ -339,54 +330,23 @@ class _PreviewScreenState extends State<PreviewScreen> {
             );
           },
         );
-
-      case 1: // Adjust
+      case 1:
         return Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            _buildSlider(
-              label: 'Warmth',
-              value: _warmth,
-              min: -0.6,
-              max: 0.6,
-              onChanged: (v) => setState(() => _warmth = v),
-              onChangeEnd: (_) => _developImage(),
-            ),
-            _buildSlider(
-              label: 'Contrast',
-              value: _contrast,
-              min: 0.7,
-              max: 1.4,
-              onChanged: (v) => setState(() => _contrast = v),
-              onChangeEnd: (_) => _developImage(),
-            ),
+            _buildSlider('Warmth', _warmth, -0.6, 0.6, (v) => setState(() => _warmth = v)),
+            _buildSlider('Contrast', _contrast, 0.7, 1.4, (v) => setState(() => _contrast = v)),
           ],
         );
-
-      case 2: // Effects
+      case 2:
         return Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            _buildSlider(
-              label: 'Grain',
-              value: _grain,
-              min: 0.0,
-              max: 0.8,
-              onChanged: (v) => setState(() => _grain = v),
-              onChangeEnd: (_) => _developImage(),
-            ),
-            _buildSlider(
-              label: 'Vignette',
-              value: _vignette,
-              min: 0.0,
-              max: 0.8,
-              onChanged: (v) => setState(() => _vignette = v),
-              onChangeEnd: (_) => _developImage(),
-            ),
+            _buildSlider('Grain', _grain, 0.0, 0.8, (v) => setState(() => _grain = v)),
+            _buildSlider('Vignette', _vignette, 0.0, 0.8, (v) => setState(() => _vignette = v)),
           ],
         );
-
-      case 3: // Frames
+      case 3:
         return Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: FrameStyle.values.map((style) {
@@ -419,20 +379,18 @@ class _PreviewScreenState extends State<PreviewScreen> {
             );
           }).toList(),
         );
-
       default:
         return const SizedBox.shrink();
     }
   }
 
-  Widget _buildSlider({
-    required String label,
-    required double value,
-    required double min,
-    required double max,
-    required ValueChanged<double> onChanged,
-    required ValueChanged<double> onChangeEnd,
-  }) {
+  Widget _buildSlider(
+    String label,
+    double value,
+    double min,
+    double max,
+    ValueChanged<double> onChanged,
+  ) {
     return Row(
       children: [
         SizedBox(
@@ -456,7 +414,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
               min: min,
               max: max,
               onChanged: onChanged,
-              onChangeEnd: onChangeEnd,
+              onChangeEnd: (_) => _developImage(),
             ),
           ),
         ),

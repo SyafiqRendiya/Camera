@@ -1,7 +1,7 @@
 name: framed_camera_mvp
-description: "Android MVP auto-framing camera app inspired by Framed (scan, lock, guide, auto-zoom, and film develop)."
+description: "Flagship Professional Camera (Phase 1 & 2) — Real Camera2 capabilities, Arc Zoom Dial, Pro Controls, Adaptive Stabilization UI, Horizon Level, Video Recording & Framed Auto-Framing."
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -15,6 +15,7 @@ dependencies:
   path_provider: ^2.1.4
   gal: ^2.3.0
   permission_handler: ^11.3.1
+  sensors_plus: ^6.1.1
 
 dev_dependencies:
   flutter_test:

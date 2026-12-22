@@ -3,16 +3,16 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
-import '../models/framing_state.dart';
+import '../models/camera_models.dart';
 
 class ProcessParams {
   final String inputPath;
-  final double targetAspectRatio; // width / height
+  final double targetAspectRatio;
   final FilmLook look;
-  final double warmth; // -1.0 .. 1.0
-  final double contrast; // 0.5 .. 1.5
-  final double grain; // 0.0 .. 1.0
-  final double vignette; // 0.0 .. 1.0
+  final double warmth;
+  final double contrast;
+  final double grain;
+  final double vignette;
   final FrameStyle frameStyle;
 
   const ProcessParams({
@@ -28,7 +28,6 @@ class ProcessParams {
 }
 
 class ImageProcessor {
-  /// Jalankan crop & film develop di isolate terpisah agar UI tetap 60fps
   static Future<Uint8List> processInIsolate(ProcessParams params) {
     return compute(_processSync, params);
   }
@@ -40,10 +39,8 @@ class ImageProcessor {
       throw Exception('Gagal decode foto');
     }
 
-    // Normalisasi orientasi EXIF
     decoded = img.bakeOrientation(decoded);
 
-    // 1. Center crop sesuai target aspect ratio
     final srcRatio = decoded.width / decoded.height;
     int cropW = decoded.width;
     int cropH = decoded.height;
@@ -62,12 +59,10 @@ class ImageProcessor {
       height: cropH,
     );
 
-    // Perkecil sedikit saat preview jika terlalu besar (>1600px) agar cepat
     if (result.width > 1600) {
       result = img.copyResize(result, width: 1600);
     }
 
-    // 2. Terapkan Film Look
     switch (params.look) {
       case FilmLook.clean:
         break;
@@ -107,7 +102,6 @@ class ImageProcessor {
         break;
     }
 
-    // 3. Adjustments manual (Warmth & Contrast)
     if (params.warmth.abs() > 0.01) {
       final w = params.warmth;
       result = _applyColorMatrix(
@@ -124,17 +118,14 @@ class ImageProcessor {
       result = img.adjustColor(result, contrast: params.contrast);
     }
 
-    // 4. Vignette halus
     if (params.vignette > 0.01) {
       result = _applyVignette(result, params.vignette);
     }
 
-    // 5. Film Grain organik
     if (params.grain > 0.01) {
       result = _applyGrain(result, params.grain);
     }
 
-    // 6. Optional Frame Style
     if (params.frameStyle != FrameStyle.none) {
       result = _applyFrame(result, params.frameStyle);
     }
@@ -172,7 +163,8 @@ class ImageProcessor {
         final dx = x - cx;
         final dy = y - cy;
         final normDist = sqrt(dx * dx + dy * dy) / maxDist;
-        final factor = (1.0 - (normDist * normDist * amount * 0.72)).clamp(0.25, 1.0);
+        final factor =
+            (1.0 - (normDist * normDist * amount * 0.72)).clamp(0.25, 1.0);
         final p = src.getPixel(x, y);
         p.r = (p.r * factor).clamp(0, 255);
         p.g = (p.g * factor).clamp(0, 255);
