@@ -31,9 +31,12 @@ jobs:
       - name: Regenerate compatible Android Gradle config & build APK
         run: |
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          cp android/app/src/main/kotlin/com/example/framed_camera_mvp/MainActivity.kt /tmp/MainActivity.kt
           rm -rf android
           flutter create . --platforms=android
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          mkdir -p android/app/src/main/kotlin/com/example/framed_camera_mvp
+          cp /tmp/MainActivity.kt android/app/src/main/kotlin/com/example/framed_camera_mvp/MainActivity.kt
           flutter pub get
           flutter build apk --debug
 
