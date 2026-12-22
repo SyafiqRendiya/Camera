@@ -167,7 +167,7 @@ class MainActivity : FlutterActivity() {
         return mapOf(
             "totalRamMb" to (mi.totalMem / (1024L * 1024L)),
             "availRamMb" to (mi.availMem / (1024L * 1024L)),
-            "availStorageGb" to String.format("%.1f", availGb).toDoubleOrNull() ?: 0.0
+            "availStorageGb" to ((availGb * 10.0).toInt() / 10.0)
         )
     }
 }
