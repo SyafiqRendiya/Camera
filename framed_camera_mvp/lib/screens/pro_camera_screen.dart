@@ -1104,8 +1104,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                                   padding: const EdgeInsets.symmetric(vertical: 12),
                                   child: const Center(
                                     child: Text(
-                                      'AUTO
-FRAME',
+                                      'AUTO FRAME',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(color: Colors.black, fontWeight: FontWeight.w800, fontSize: 11, height: 1.15),
                                     ),
