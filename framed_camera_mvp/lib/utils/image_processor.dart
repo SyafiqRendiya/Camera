@@ -1,171 +1,333 @@
 import 'dart:io';
-import 'dart:math';
+import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
+import 'package:path_provider/path_provider.dart';
 import '../models/camera_models.dart';
 
-class ProcessParams {
-  final String inputPath;
-  final double targetAspectRatio; // 0.0 means preserve native
-  final FilmLook look;
-  final double warmth;
-  final double contrast;
-  final double grain;
-  final double vignette;
-  final FrameStyle frameStyle;
-
-  const ProcessParams({
-    required this.inputPath,
-    required this.targetAspectRatio,
-    required this.look,
-    this.warmth = 0.0,
-    this.contrast = 1.0,
-    this.grain = 0.0,
-    this.vignette = 0.0,
-    this.frameStyle = FrameStyle.none,
-  });
-}
-
 class ImageProcessor {
-  static Future<Uint8List> processInIsolate(ProcessParams params) {
-    return compute(_processSync, params);
-  }
-
-  static Uint8List _processSync(ProcessParams params) {
-    final rawBytes = File(params.inputPath).readAsBytesSync();
-    img.Image? decoded = img.decodeImage(rawBytes);
-    if (decoded == null) throw Exception('Gagal decode foto');
+  static Future<File> processAndRender({
+    required File inputFile,
+    required AspectRatioOption aspectRatio,
+    required FilmLook look,
+    required FrameStyle frameStyle,
+    double grain = 0.12,
+    double wbKelvin = 5500,
+    bool docEnhance = false,
+    bool tiltShift = false,
+    bool portraitBokeh = false,
+    List<double>? customLutMatrix,
+  }) async {
+    final bytes = await inputFile.readAsBytes();
+    img.Image? decoded = img.decodeImage(bytes);
+    if (decoded == null) return inputFile;
 
     decoded = img.bakeOrientation(decoded);
 
-    img.Image result = decoded;
-    if (params.targetAspectRatio > 0.01) {
-      final srcRatio = decoded.width / decoded.height;
-      int cropW = decoded.width;
-      int cropH = decoded.height;
-      if (srcRatio > params.targetAspectRatio) {
-        cropW = (decoded.height * params.targetAspectRatio).round();
-      } else {
-        cropH = (decoded.width / params.targetAspectRatio).round();
+    if (aspectRatio.value > 0) {
+      decoded = _centerCropToAspect(decoded, aspectRatio.value);
+    }
+
+    if (customLutMatrix != null && customLutMatrix.length == 20) {
+      _applyMatrix(decoded, customLutMatrix);
+    } else if (look != FilmLook.clean) {
+      _applyFilmLook(decoded, look);
+    }
+
+    if ((wbKelvin - 5500).abs() > 150) {
+      _applyWhiteBalanceShift(decoded, wbKelvin);
+    }
+
+    if (docEnhance) {
+      _applyDocumentScanEnhance(decoded);
+    }
+
+    if (tiltShift) {
+      _applyTiltShiftBand(decoded);
+    }
+
+    if (portraitBokeh) {
+      _applyRadialBokeh(decoded);
+    }
+
+    if (grain > 0.01 && !docEnhance) {
+      _applyGrain(decoded, grain);
+    }
+
+    if (frameStyle != FrameStyle.none) {
+      decoded = _applyFrame(decoded, frameStyle);
+    }
+
+    final dir = await getTemporaryDirectory();
+    final outPath =
+        '${dir.path}/framed_pro_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final outFile = File(outPath);
+    await outFile.writeAsBytes(Uint8List.fromList(img.encodeJpg(decoded, quality: 94)));
+    return outFile;
+  }
+
+  /// Multi-frame averaging for Night / Long Exposure stacking
+  static Future<File> stackFrames(List<File> frames, {bool boostShadows = false}) async {
+    if (frames.isEmpty) throw Exception('No frames to stack');
+    if (frames.length == 1) return frames.first;
+
+    final firstBytes = await frames.first.readAsBytes();
+    img.Image? base = img.decodeImage(firstBytes);
+    if (base == null) return frames.first;
+    base = img.bakeOrientation(base);
+
+    final w = base.width;
+    final h = base.height;
+    final accR = Float64List(w * h);
+    final accG = Float64List(w * h);
+    final accB = Float64List(w * h);
+
+    int used = 0;
+    for (final f in frames) {
+      final b = await f.readAsBytes();
+      img.Image? im = img.decodeImage(b);
+      if (im == null) continue;
+      im = img.bakeOrientation(im);
+      if (im.width != w || im.height != h) {
+        im = img.copyResize(im, width: w, height: h);
       }
-      final offsetX = ((decoded.width - cropW) / 2).round();
-      final offsetY = ((decoded.height - cropH) / 2).round();
-      result = img.copyCrop(
-        decoded,
-        x: offsetX,
-        y: offsetY,
-        width: cropW,
-        height: cropH,
-      );
+      int idx = 0;
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          final p = im.getPixel(x, y);
+          accR[idx] += p.r;
+          accG[idx] += p.g;
+          accB[idx] += p.b;
+          idx++;
+        }
+      }
+      used++;
     }
 
-    if (result.width > 1600) {
-      result = img.copyResize(result, width: 1600);
+    if (used == 0) return frames.first;
+    final gain = boostShadows ? 1.18 : 1.0;
+    int idx = 0;
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        final r = ((accR[idx] / used) * gain).round().clamp(0, 255);
+        final g = ((accG[idx] / used) * gain).round().clamp(0, 255);
+        final bl = ((accB[idx] / used) * gain).round().clamp(0, 255);
+        base.setPixelRgb(x, y, r, g, bl);
+        idx++;
+      }
     }
 
-    switch (params.look) {
-      case FilmLook.clean:
-        break;
-      case FilmLook.gold:
-        result = _applyColorMatrix(result, rMul: 1.08, gMul: 1.02, bMul: 0.88, contrast: 1.06, saturation: 1.12);
-        break;
-      case FilmLook.portra:
-        result = _applyColorMatrix(result, rMul: 1.05, gMul: 1.01, bMul: 0.96, contrast: 0.96, saturation: 0.92);
-        break;
-      case FilmLook.cinestill:
-        result = _applyColorMatrix(result, rMul: 0.96, gMul: 1.02, bMul: 1.12, contrast: 1.10, saturation: 1.05);
-        break;
-      case FilmLook.trix:
-        result = img.grayscale(result);
-        result = img.adjustColor(result, contrast: 1.22);
-        break;
-    }
-
-    if (params.warmth.abs() > 0.01) {
-      final w = params.warmth;
-      result = _applyColorMatrix(result, rMul: 1.0 + w * 0.14, gMul: 1.0 + w * 0.03, bMul: 1.0 - w * 0.14, contrast: 1.0, saturation: 1.0);
-    }
-
-    if ((params.contrast - 1.0).abs() > 0.01) {
-      result = img.adjustColor(result, contrast: params.contrast);
-    }
-
-    if (params.vignette > 0.01) {
-      result = _applyVignette(result, params.vignette);
-    }
-
-    if (params.grain > 0.01) {
-      result = _applyGrain(result, params.grain);
-    }
-
-    if (params.frameStyle != FrameStyle.none) {
-      result = _applyFrame(result, params.frameStyle);
-    }
-
-    return Uint8List.fromList(img.encodeJpg(result, quality: 92));
+    final dir = await getTemporaryDirectory();
+    final outFile = File('${dir.path}/stacked_${DateTime.now().millisecondsSinceEpoch}.jpg');
+    await outFile.writeAsBytes(Uint8List.fromList(img.encodeJpg(base, quality: 94)));
+    return outFile;
   }
 
-  static img.Image _applyColorMatrix(
-    img.Image src, {
-    required double rMul,
-    required double gMul,
-    required double bMul,
-    required double contrast,
-    required double saturation,
-  }) {
-    final out = img.adjustColor(src, contrast: contrast, saturation: saturation);
-    for (final pixel in out) {
-      pixel.r = (pixel.r * rMul).clamp(0, 255);
-      pixel.g = (pixel.g * gMul).clamp(0, 255);
-      pixel.b = (pixel.b * bMul).clamp(0, 255);
+  /// Simple horizontal panorama stitcher for sequential shots
+  static Future<File> stitchPanorama(List<File> frames) async {
+    if (frames.isEmpty) throw Exception('No pano frames');
+    if (frames.length == 1) return frames.first;
+
+    final decodedList = <img.Image>[];
+    for (final f in frames) {
+      final b = await f.readAsBytes();
+      final im = img.decodeImage(b);
+      if (im != null) decodedList.add(img.bakeOrientation(im));
     }
-    return out;
+    if (decodedList.isEmpty) return frames.first;
+
+    final targetH = math.min(decodedList.first.height, 1280);
+    final resized = decodedList.map((im) {
+      final aspect = im.width / im.height;
+      return img.copyResize(im, width: (targetH * aspect).round(), height: targetH);
+    }).toList();
+
+    final overlapFrac = 0.22;
+    int totalW = resized.first.width;
+    for (int i = 1; i < resized.length; i++) {
+      totalW += (resized[i].width * (1.0 - overlapFrac)).round();
+    }
+
+    final canvas = img.Image(width: totalW, height: targetH);
+    int curX = 0;
+    for (int i = 0; i < resized.length; i++) {
+      final part = resized[i];
+      if (i == 0) {
+        img.compositeImage(canvas, part, dstX: 0, dstY: 0);
+        curX = part.width;
+      } else {
+        final overlap = (part.width * overlapFrac).round();
+        final startX = curX - overlap;
+        for (int y = 0; y < targetH; y++) {
+          for (int x = 0; x < part.width; x++) {
+            final dstX = startX + x;
+            if (dstX < 0 || dstX >= totalW) continue;
+            final p = part.getPixel(x, y);
+            if (x < overlap) {
+              final alpha = x / overlap;
+              final bp = canvas.getPixel(dstX, y);
+              final r = (bp.r * (1 - alpha) + p.r * alpha).round().clamp(0, 255);
+              final g = (bp.g * (1 - alpha) + p.g * alpha).round().clamp(0, 255);
+              final bl = (bp.b * (1 - alpha) + p.b * alpha).round().clamp(0, 255);
+              canvas.setPixelRgb(dstX, y, r, g, bl);
+            } else {
+              canvas.setPixelRgb(dstX, y, p.r.toInt(), p.g.toInt(), p.b.toInt());
+            }
+          }
+        }
+        curX = startX + part.width;
+      }
+    }
+
+    final dir = await getTemporaryDirectory();
+    final outFile = File('${dir.path}/pano_${DateTime.now().millisecondsSinceEpoch}.jpg');
+    await outFile.writeAsBytes(Uint8List.fromList(img.encodeJpg(canvas, quality: 92)));
+    return outFile;
   }
 
-  static img.Image _applyVignette(img.Image src, double amount) {
-    final cx = src.width / 2;
-    final cy = src.height / 2;
-    final maxDist = sqrt(cx * cx + cy * cy);
+  static img.Image _centerCropToAspect(img.Image src, double targetAspect) {
+    final srcAspect = src.width / src.height;
+    int cropW = src.width;
+    int cropH = src.height;
+    if (srcAspect > targetAspect) {
+      cropW = (src.height * targetAspect).round();
+    } else {
+      cropH = (src.width / targetAspect).round();
+    }
+    final x = ((src.width - cropW) / 2).round().clamp(0, src.width - 1);
+    final y = ((src.height - cropH) / 2).round().clamp(0, src.height - 1);
+    return img.copyCrop(src, x: x, y: y, width: cropW, height: cropH);
+  }
+
+  static void _applyFilmLook(img.Image src, FilmLook look) {
+    _applyMatrix(src, look.colorMatrix);
+  }
+
+  static void _applyMatrix(img.Image src, List<double> m) {
+    for (int y = 0; y < src.height; y++) {
+      for (int x = 0; x < src.width; x++) {
+        final p = src.getPixel(x, y);
+        final r = p.r.toDouble();
+        final g = p.g.toDouble();
+        final b = p.b.toDouble();
+        final nr = (m[0] * r + m[1] * g + m[2] * b + m[4]).round().clamp(0, 255);
+        final ng = (m[5] * r + m[6] * g + m[7] * b + m[9]).round().clamp(0, 255);
+        final nb = (m[10] * r + m[11] * g + m[12] * b + m[14]).round().clamp(0, 255);
+        src.setPixelRgb(x, y, nr, ng, nb);
+      }
+    }
+  }
+
+  static void _applyWhiteBalanceShift(img.Image src, double kelvin) {
+    final shift = ((kelvin - 5500.0) / 3500.0).clamp(-1.0, 1.0);
+    final rMul = 1.0 + shift * 0.16;
+    final bMul = 1.0 - shift * 0.16;
+    for (int y = 0; y < src.height; y++) {
+      for (int x = 0; x < src.width; x++) {
+        final p = src.getPixel(x, y);
+        src.setPixelRgb(
+          x,
+          y,
+          (p.r * rMul).round().clamp(0, 255),
+          p.g.toInt(),
+          (p.b * bMul).round().clamp(0, 255),
+        );
+      }
+    }
+  }
+
+  static void _applyDocumentScanEnhance(img.Image src) {
+    img.grayscale(src);
+    img.adjustColor(src, contrast: 1.55, brightness: 1.18);
+  }
+
+  static void _applyTiltShiftBand(img.Image src) {
+    final blurred = img.gaussianBlur(img.Image.from(src), radius: 6);
+    final cy = src.height * 0.5;
+    final band = src.height * 0.22;
+    for (int y = 0; y < src.height; y++) {
+      final dist = (y - cy).abs();
+      final mix = ((dist - band) / (src.height * 0.20)).clamp(0.0, 1.0);
+      if (mix <= 0.0) continue;
+      for (int x = 0; x < src.width; x++) {
+        final p = src.getPixel(x, y);
+        final bp = blurred.getPixel(x, y);
+        src.setPixelRgb(
+          x,
+          y,
+          (p.r * (1 - mix) + bp.r * mix).round().clamp(0, 255),
+          (p.g * (1 - mix) + bp.g * mix).round().clamp(0, 255),
+          (p.b * (1 - mix) + bp.b * mix).round().clamp(0, 255),
+        );
+      }
+    }
+  }
+
+  static void _applyRadialBokeh(img.Image src) {
+    final blurred = img.gaussianBlur(img.Image.from(src), radius: 8);
+    final cx = src.width * 0.5;
+    final cy = src.height * 0.46;
+    final maxR = math.min(src.width, src.height) * 0.48;
     for (int y = 0; y < src.height; y++) {
       for (int x = 0; x < src.width; x++) {
         final dx = x - cx;
         final dy = y - cy;
-        final normDist = sqrt(dx * dx + dy * dy) / maxDist;
-        final factor = (1.0 - (normDist * normDist * amount * 0.72)).clamp(0.25, 1.0);
+        final dist = math.sqrt(dx * dx + dy * dy);
+        final mix = ((dist - maxR * 0.6) / (maxR * 0.65)).clamp(0.0, 1.0);
+        if (mix <= 0.0) continue;
         final p = src.getPixel(x, y);
-        p.r = (p.r * factor).clamp(0, 255);
-        p.g = (p.g * factor).clamp(0, 255);
-        p.b = (p.b * factor).clamp(0, 255);
+        final bp = blurred.getPixel(x, y);
+        src.setPixelRgb(
+          x,
+          y,
+          (p.r * (1 - mix) + bp.r * mix).round().clamp(0, 255),
+          (p.g * (1 - mix) + bp.g * mix).round().clamp(0, 255),
+          (p.b * (1 - mix) + bp.b * mix).round().clamp(0, 255),
+        );
       }
     }
-    return src;
   }
 
-  static img.Image _applyGrain(img.Image src, double amount) {
-    final rand = Random(42);
-    final strength = (amount * 34).round();
-    for (final pixel in src) {
-      final noise = rand.nextInt(strength * 2 + 1) - strength;
-      pixel.r = (pixel.r + noise).clamp(0, 255);
-      pixel.g = (pixel.g + noise).clamp(0, 255);
-      pixel.b = (pixel.b + noise).clamp(0, 255);
+  static void _applyGrain(img.Image src, double amount) {
+    final rng = math.Random(42);
+    final strength = (amount * 26).round();
+    if (strength <= 0) return;
+    for (int y = 0; y < src.height; y++) {
+      for (int x = 0; x < src.width; x++) {
+        final n = rng.nextInt(strength * 2 + 1) - strength;
+        final p = src.getPixel(x, y);
+        src.setPixelRgb(
+          x,
+          y,
+          (p.r + n).round().clamp(0, 255),
+          (p.g + n).round().clamp(0, 255),
+          (p.b + n).round().clamp(0, 255),
+        );
+      }
     }
-    return src;
   }
 
   static img.Image _applyFrame(img.Image src, FrameStyle style) {
-    final pad = (src.width * 0.045).round();
-    final bottomExtra = style == FrameStyle.polaroid
-        ? (src.height * 0.14).round()
-        : (style == FrameStyle.filmStrip ? pad * 2 : pad);
-    final bgColor = style == FrameStyle.filmStrip
-        ? img.ColorRgb8(18, 18, 20)
-        : img.ColorRgb8(248, 248, 246);
-
-    final canvas = img.Image(width: src.width + pad * 2, height: src.height + pad + bottomExtra);
-    img.fill(canvas, color: bgColor);
-    img.compositeImage(canvas, src, dstX: pad, dstY: pad);
-    return canvas;
+    final pad = (math.min(src.width, src.height) * 0.04).round();
+    switch (style) {
+      case FrameStyle.none:
+        return src;
+      case FrameStyle.thinWhite:
+        final out = img.Image(width: src.width + pad * 2, height: src.height + pad * 2);
+        img.fill(out, color: img.ColorRgb8(250, 250, 250));
+        img.compositeImage(out, src, dstX: pad, dstY: pad);
+        return out;
+      case FrameStyle.polaroid:
+        final bottom = (pad * 4.2).round();
+        final out = img.Image(width: src.width + pad * 2, height: src.height + pad + bottom);
+        img.fill(out, color: img.ColorRgb8(248, 246, 241));
+        img.compositeImage(out, src, dstX: pad, dstY: pad);
+        return out;
+      case FrameStyle.filmStrip:
+        final out = img.Image(width: src.width + pad * 2, height: src.height + pad * 2);
+        img.fill(out, color: img.ColorRgb8(18, 18, 20));
+        img.compositeImage(out, src, dstX: pad, dstY: pad);
+        return out;
+    }
   }
 }

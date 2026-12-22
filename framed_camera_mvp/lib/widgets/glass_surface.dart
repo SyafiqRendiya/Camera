@@ -1,7 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 
-/// Reusable Apple/ColorOS-style Liquid Glass container (frosted blur + crisp subtle border).
 class GlassSurface extends StatelessWidget {
   final Widget child;
   final double borderRadius;
@@ -33,7 +32,7 @@ class GlassSurface extends StatelessWidget {
             borderRadius: BorderRadius.circular(borderRadius),
             border: border ??
                 Border.all(
-                  color: Colors.white.withValues(alpha: 0.22),
+                  color: Colors.white.withValues(alpha: 0.20),
                   width: 0.85,
                 ),
           ),

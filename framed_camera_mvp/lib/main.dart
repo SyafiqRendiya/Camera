@@ -1,15 +1,12 @@
-import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'screens/pro_camera_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
   ]);
-
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -18,40 +15,26 @@ Future<void> main() async {
       systemNavigationBarIconBrightness: Brightness.light,
     ),
   );
-
-  List<CameraDescription> cameras = [];
-  try {
-    cameras = await availableCameras();
-  } on CameraException catch (e) {
-    debugPrint('Gagal membaca kamera: ${e.code} - ${e.description}');
-  }
-
-  runApp(FramedProApp(cameras: cameras));
+  runApp(const FramedProApp());
 }
 
 class FramedProApp extends StatelessWidget {
-  final List<CameraDescription> cameras;
-
-  const FramedProApp({super.key, required this.cameras});
+  const FramedProApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Framed Pro',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: Brightness.dark,
+      theme: ThemeData.dark(useMaterial3: true).copyWith(
         scaffoldBackgroundColor: Colors.black,
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFFFACC15),
           secondary: Color(0xFF22C55E),
-          surface: Color(0xFF121216),
-          onPrimary: Colors.black,
-          onSurface: Colors.white,
+          surface: Color(0xFF101014),
         ),
-        useMaterial3: true,
       ),
-      home: ProCameraScreen(cameras: cameras),
+      home: const ProCameraScreen(),
     );
   }
 }
