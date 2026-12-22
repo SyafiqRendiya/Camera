@@ -1,9 +1,10 @@
 import 'dart:math' as math;
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-/// Premium semicircular Arc Zoom Dial inspired by iPhone, OPPO Find, Vivo X & Xiaomi Ultra.
-/// Expands smoothly into a curved tick-mark arc when interacted with.
+/// Flagship Liquid Glass Semicircular Arc Zoom Dial (matches Realme / OPPO / Vivo / iPhone).
+/// Compact frosted pill bar when inactive; smoothly expands into curved dial with mm readouts.
 class ArcZoomDial extends StatefulWidget {
   final double currentZoom;
   final double minZoom;
@@ -24,64 +25,57 @@ class ArcZoomDial extends StatefulWidget {
   State<ArcZoomDial> createState() => _ArcZoomDialState();
 }
 
-class _ArcZoomDialState extends State<ArcZoomDial>
-    with SingleTickerProviderStateMixin {
+class _ArcZoomDialState extends State<ArcZoomDial> {
   bool _isExpanded = false;
   int _lastHapticStep = -1;
   double _dragStartAngle = 0.0;
   double _dragStartZoom = 1.0;
 
   List<double> get _presets {
-    final candidates = [0.5, 1.0, 2.0, 3.0, 5.0, 10.0];
+    final candidates = [0.6, 1.0, 2.0, 3.0, 5.0];
     final valid = candidates
-        .where((z) => z >= widget.minZoom - 0.02 && z <= widget.maxZoom + 0.02)
+        .where((z) => z >= widget.minZoom - 0.05 && z <= widget.maxZoom + 0.05)
         .toList();
     if (valid.isEmpty) return [widget.minZoom, widget.maxZoom];
     return valid;
   }
 
   String _formatZoom(double z) {
-    if ((z - z.roundToDouble()).abs() < 0.05) {
+    if ((z - z.roundToDouble()).abs() < 0.06) {
       return '${z.round()}×';
     }
-    return '${z.toStringAsFixed(1)}×';
+    return z.toStringAsFixed(1).replaceAll('.', ',');
   }
 
-  double _angleToZoom(Offset localPos, Size size) {
-    final center = Offset(size.width / 2, size.height + 70);
-    final dx = localPos.dx - center.dx;
-    final dy = center.dy - localPos.dy;
-    final angle = math.atan2(dx, dy); // 0 at top center, - left, + right
-    return angle;
+  double _angleFromPoint(Offset localPos, Size size) {
+    final center = Offset(size.width / 2, size.height + 115);
+    return math.atan2(localPos.dx - center.dx, center.dy - localPos.dy);
   }
 
-  void _handleDragStart(DragStartDetails details, Size size) {
+  void _startDrag(Offset localPos, Size size) {
     setState(() => _isExpanded = true);
-    _dragStartAngle = _angleToZoom(details.localPosition, size);
+    _dragStartAngle = _angleFromPoint(localPos, size);
     _dragStartZoom = widget.currentZoom;
   }
 
-  void _handleDragUpdate(DragUpdateDetails details, Size size) {
-    final currentAngle = _angleToZoom(details.localPosition, size);
-    final deltaAngle = _dragStartAngle - currentAngle; // swipe left -> zoom in
-    // Exponential zoom mapping feels much more natural across 0.5x..10x
+  void _updateDrag(Offset localPos, Size size) {
+    final angle = _angleFromPoint(localPos, size);
+    final delta = _dragStartAngle - angle;
     final logMin = math.log(widget.minZoom.clamp(0.4, 20.0));
     final logMax = math.log(widget.maxZoom.clamp(0.5, 30.0));
     final startLog = math.log(_dragStartZoom.clamp(widget.minZoom, widget.maxZoom));
-    final nextLog = (startLog + deltaAngle * 1.9).clamp(logMin, logMax);
-    final nextZoom = math.exp(nextLog);
+    final nextZoom = math.exp((startLog + delta * 1.95).clamp(logMin, logMax));
 
-    final hapticStep = (nextZoom * 2).round();
-    if (hapticStep != _lastHapticStep) {
+    final step = (nextZoom * 3).round();
+    if (step != _lastHapticStep) {
       HapticFeedback.selectionClick();
-      _lastHapticStep = hapticStep;
+      _lastHapticStep = step;
     }
-
     widget.onZoomChanged(nextZoom);
   }
 
-  void _handleDragEnd(DragEndDetails details) {
-    Future.delayed(const Duration(milliseconds: 900), () {
+  void _endDrag() {
+    Future.delayed(const Duration(milliseconds: 1100), () {
       if (mounted) setState(() => _isExpanded = false);
     });
   }
@@ -93,92 +87,116 @@ class _ArcZoomDialState extends State<ArcZoomDial>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // Expandable curved arc dial
-        AnimatedContainer(
+        // Expandable Liquid Glass Semicircular Arc
+        AnimatedOpacity(
           duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          height: _isExpanded ? 78 : 0,
-          width: double.infinity,
-          child: _isExpanded
-              ? LayoutBuilder(
-                  builder: (context, constraints) {
-                    final size = Size(constraints.maxWidth, 78);
+          opacity: _isExpanded ? 1.0 : 0.0,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            height: _isExpanded ? 108 : 0,
+            width: double.infinity,
+            child: _isExpanded
+                ? LayoutBuilder(
+                    builder: (context, constraints) {
+                      final size = Size(constraints.maxWidth, 108);
+                      return GestureDetector(
+                        onPanStart: (d) => _startDrag(d.localPosition, size),
+                        onPanUpdate: (d) => _updateDrag(d.localPosition, size),
+                        onPanEnd: (_) => _endDrag(),
+                        behavior: HitTestBehavior.opaque,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ClipRect(
+                              child: BackdropFilter(
+                                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                                child: CustomPaint(
+                                  size: size,
+                                  painter: _ArcDialPainter(
+                                    currentZoom: widget.currentZoom,
+                                    minZoom: widget.minZoom,
+                                    maxZoom: widget.maxZoom,
+                                    presets: presets,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+
+        // Compact Frosted Liquid Glass Pill Bar (like stock Realme / iPhone)
+        GestureDetector(
+          onHorizontalDragStart: (d) =>
+              _startDrag(d.localPosition, const Size(320, 108)),
+          onHorizontalDragUpdate: (d) =>
+              _updateDrag(d.localPosition, const Size(320, 108)),
+          onHorizontalDragEnd: (_) => _endDrag(),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.34),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.20),
+                    width: 0.85,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: presets.map((z) {
+                    final isActive =
+                        (widget.currentZoom - z).abs() < (z < 1.5 ? 0.24 : 0.45);
                     return GestureDetector(
-                      onPanStart: (d) => _handleDragStart(d, size),
-                      onPanUpdate: (d) => _handleDragUpdate(d, size),
-                      onPanEnd: _handleDragEnd,
-                      behavior: HitTestBehavior.opaque,
-                      child: CustomPaint(
-                        size: size,
-                        painter: _ArcZoomPainter(
-                          currentZoom: widget.currentZoom,
-                          minZoom: widget.minZoom,
-                          maxZoom: widget.maxZoom,
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        widget.onPresetSelected(z);
+                        setState(() => _isExpanded = true);
+                        Future.delayed(const Duration(milliseconds: 1400), () {
+                          if (mounted) setState(() => _isExpanded = false);
+                        });
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        width: isActive ? 42 : 34,
+                        height: 32,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isActive
+                              ? Colors.black.withValues(alpha: 0.56)
+                              : Colors.transparent,
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          isActive
+                              ? _formatZoom(widget.currentZoom)
+                              : _formatZoom(z),
+                          style: TextStyle(
+                            color: isActive
+                                ? const Color(0xFFFACC15)
+                                : Colors.white.withValues(alpha: 0.88),
+                            fontSize: isActive ? 11.5 : 11,
+                            fontWeight:
+                                isActive ? FontWeight.w800 : FontWeight.w600,
+                          ),
                         ),
                       ),
                     );
-                  },
-                )
-              : const SizedBox.shrink(),
-        ),
-
-        // Dynamic preset pill bar (tap preset or drag horizontally to open arc)
-        GestureDetector(
-          onHorizontalDragStart: (d) {
-            setState(() => _isExpanded = true);
-            _dragStartAngle = _angleToZoom(d.localPosition, const Size(320, 78));
-            _dragStartZoom = widget.currentZoom;
-          },
-          onHorizontalDragUpdate: (d) {
-            _handleDragUpdate(d, const Size(320, 78));
-          },
-          onHorizontalDragEnd: _handleDragEnd,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.48),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: Colors.white12),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: presets.map((z) {
-                final isNear = (widget.currentZoom - z).abs() < (z < 1.5 ? 0.25 : 0.45);
-                return GestureDetector(
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    widget.onPresetSelected(z);
-                    setState(() => _isExpanded = true);
-                    Future.delayed(const Duration(milliseconds: 1400), () {
-                      if (mounted) setState(() => _isExpanded = false);
-                    });
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    width: isNear ? 44 : 36,
-                    height: 32,
-                    margin: const EdgeInsets.symmetric(horizontal: 2),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: isNear
-                          ? const Color(0xFFFACC15).withValues(alpha: 0.18)
-                          : Colors.transparent,
-                      border: isNear
-                          ? Border.all(color: const Color(0xFFFACC15), width: 1.2)
-                          : null,
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      isNear ? _formatZoom(widget.currentZoom) : _formatZoom(z),
-                      style: TextStyle(
-                        color: isNear ? const Color(0xFFFACC15) : Colors.white70,
-                        fontSize: isNear ? 11.5 : 11,
-                        fontWeight: isNear ? FontWeight.w800 : FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
+                  }).toList(),
+                ),
+              ),
             ),
           ),
         ),
@@ -187,46 +205,46 @@ class _ArcZoomDialState extends State<ArcZoomDial>
   }
 }
 
-class _ArcZoomPainter extends CustomPainter {
+class _ArcDialPainter extends CustomPainter {
   final double currentZoom;
   final double minZoom;
   final double maxZoom;
+  final List<double> presets;
 
-  _ArcZoomPainter({
+  _ArcDialPainter({
     required this.currentZoom,
     required this.minZoom,
     required this.maxZoom,
+    required this.presets,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height + 155);
-    const radius = 212.0;
+    final center = Offset(size.width / 2, size.height + 175);
+    const radius = 250.0;
 
-    // Soft curved background arc band
-    final bgPaint = Paint()
-      ..color = Colors.black.withValues(alpha: 0.56)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 54;
+    // Semicircular frosted dark surface
     canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius - 14),
-      -math.pi / 2 - 0.72,
-      1.44,
+      Rect.fromCircle(center: center, radius: radius - 26),
+      -math.pi / 2 - 0.78,
+      1.56,
       false,
-      bgPaint,
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.44)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 76,
     );
 
-    // Fine rim stroke
-    final rimPaint = Paint()
-      ..color = Colors.white24
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
+    // Subtle crisp glass rim
     canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius + 13),
-      -math.pi / 2 - 0.72,
-      1.44,
+      Rect.fromCircle(center: center, radius: radius + 12),
+      -math.pi / 2 - 0.78,
+      1.56,
       false,
-      rimPaint,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.20)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9,
     );
 
     final logMin = math.log(minZoom.clamp(0.4, 20.0));
@@ -234,70 +252,68 @@ class _ArcZoomPainter extends CustomPainter {
     final currentLog = math.log(currentZoom.clamp(minZoom, maxZoom));
     final norm = ((currentLog - logMin) / (logMax - logMin)).clamp(0.0, 1.0);
 
-    // Graduated tick marks along the semicircular arc
-    const totalTicks = 44;
+    // Fine graduated ticks
+    const totalTicks = 56;
     for (int i = 0; i <= totalTicks; i++) {
       final t = i / totalTicks;
-      final angle = -math.pi / 2 + (t - norm) * 1.9;
-      if ((angle + math.pi / 2).abs() > 0.68) continue;
-
-      final isMajor = i % 8 == 0;
-      final innerR = radius - (isMajor ? 14 : 7);
-      final outerR = radius + 4;
-      final p1 = Offset(
-        center.dx + innerR * math.cos(angle),
-        center.dy + innerR * math.sin(angle),
+      final angle = -math.pi / 2 + (t - norm) * 2.05;
+      if ((angle + math.pi / 2).abs() > 0.72) continue;
+      final isMajor = i % 7 == 0;
+      final rIn = radius - (isMajor ? 14 : 6);
+      final rOut = radius + 6;
+      canvas.drawLine(
+        Offset(center.dx + rIn * math.cos(angle), center.dy + rIn * math.sin(angle)),
+        Offset(center.dx + rOut * math.cos(angle), center.dy + rOut * math.sin(angle)),
+        Paint()
+          ..color = isMajor ? Colors.white : Colors.white38
+          ..strokeWidth = isMajor ? 1.5 : 0.9,
       );
-      final p2 = Offset(
-        center.dx + outerR * math.cos(angle),
-        center.dy + outerR * math.sin(angle),
-      );
-
-      final paint = Paint()
-        ..color = isMajor ? Colors.white : Colors.white54
-        ..strokeWidth = isMajor ? 1.8 : 1.0;
-      canvas.drawLine(p1, p2, paint);
     }
 
-    // Center active indicator needle (amber yellow)
-    const needleAngle = -math.pi / 2;
-    final n1 = Offset(
-      center.dx + (radius - 20) * math.cos(needleAngle),
-      center.dy + (radius - 20) * math.sin(needleAngle),
-    );
-    final n2 = Offset(
-      center.dx + (radius + 10) * math.cos(needleAngle),
-      center.dy + (radius + 10) * math.sin(needleAngle),
-    );
+    // Center yellow needle
+    const topAngle = -math.pi / 2;
     canvas.drawLine(
-      n1,
-      n2,
+      Offset(center.dx + (radius - 16) * math.cos(topAngle),
+          center.dy + (radius - 16) * math.sin(topAngle)),
+      Offset(center.dx + (radius + 10) * math.cos(topAngle),
+          center.dy + (radius + 10) * math.sin(topAngle)),
       Paint()
         ..color = const Color(0xFFFACC15)
         ..strokeWidth = 2.6
         ..strokeCap = StrokeCap.round,
     );
 
-    // Crisp live zoom readout above the needle
-    final tp = TextPainter(
+    // Equivalent focal length readout (26 mm @ 1x)
+    final equivMm = (currentZoom * 26).round();
+    final zoomTp = TextPainter(
       text: TextSpan(
         text: '${currentZoom.toStringAsFixed(1)}×',
         style: const TextStyle(
           color: Color(0xFFFACC15),
           fontSize: 13.5,
           fontWeight: FontWeight.w800,
-          letterSpacing: 0.4,
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-    tp.paint(canvas, Offset(size.width / 2 - tp.width / 2, 10));
+    zoomTp.paint(canvas, Offset(size.width / 2 - zoomTp.width / 2, 48));
+
+    final mmTp = TextPainter(
+      text: TextSpan(
+        text: '$equivMm mm',
+        style: TextStyle(
+          color: const Color(0xFFFACC15).withValues(alpha: 0.78),
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    mmTp.paint(canvas, Offset(size.width / 2 - mmTp.width / 2, 66));
   }
 
   @override
-  bool shouldRepaint(covariant _ArcZoomPainter oldDelegate) {
-    return oldDelegate.currentZoom != currentZoom ||
-        oldDelegate.minZoom != minZoom ||
-        oldDelegate.maxZoom != maxZoom;
+  bool shouldRepaint(covariant _ArcDialPainter oldDelegate) {
+    return oldDelegate.currentZoom != currentZoom;
   }
 }

@@ -9,11 +9,13 @@ import '../utils/image_processor.dart';
 class PreviewScreen extends StatefulWidget {
   final String imagePath;
   final AspectRatioOption aspectRatio;
+  final FilmLook initialLook;
 
   const PreviewScreen({
     super.key,
     required this.imagePath,
     required this.aspectRatio,
+    this.initialLook = FilmLook.clean,
   });
 
   @override
@@ -22,12 +24,12 @@ class PreviewScreen extends StatefulWidget {
 
 class _PreviewScreenState extends State<PreviewScreen> {
   int _activeTab = 0;
-  FilmLook _selectedLook = FilmLook.portra;
+  late FilmLook _selectedLook;
   FrameStyle _selectedFrame = FrameStyle.none;
-  double _warmth = 0.08;
-  double _contrast = 1.04;
-  double _grain = 0.22;
-  double _vignette = 0.18;
+  double _warmth = 0.0;
+  double _contrast = 1.0;
+  double _grain = 0.14;
+  double _vignette = 0.12;
 
   Uint8List? _renderedBytes;
   bool _isDeveloping = true;
@@ -37,6 +39,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedLook = widget.initialLook;
     _developImage();
   }
 
@@ -81,7 +84,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Foto berhasil disimpan ke galeri'),
+          content: Text('Foto tersimpan ke galeri'),
           backgroundColor: Color(0xFF22C55E),
           behavior: SnackBarBehavior.floating,
         ),
@@ -102,32 +105,27 @@ class _PreviewScreenState extends State<PreviewScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0A0A0C),
+      backgroundColor: Colors.black,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0A0A0C),
+        backgroundColor: Colors.black,
         elevation: 0,
         leading: IconButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(context).pop(widget.imagePath),
           icon: const Icon(Icons.close_rounded, color: Colors.white),
         ),
         title: Text(
           _isDeveloping ? 'Developing...' : 'Framed Lab',
-          style: const TextStyle(
-            fontSize: 15.5,
-            fontWeight: FontWeight.w700,
-          ),
+          style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
         ),
         centerTitle: true,
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton(
-              onPressed: (_renderedBytes == null || _isSaving)
-                  ? null
-                  : _saveToGallery,
+              onPressed: (_renderedBytes == null || _isSaving) ? null : _saveToGallery,
               style: FilledButton.styleFrom(
                 backgroundColor: const Color(0xFFFACC15),
-                foregroundColor: const Color(0xFF0A0A0C),
+                foregroundColor: Colors.black,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 minimumSize: const Size(0, 34),
               ),
@@ -135,15 +133,9 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   ? const SizedBox(
                       width: 14,
                       height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Color(0xFF0A0A0C),
-                      ),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
                     )
-                  : const Text(
-                      'Save',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                    ),
+                  : const Text('Save', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
             ),
           ),
         ],
@@ -168,10 +160,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   ),
                   if (_isDeveloping)
                     Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 9,
-                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
                       decoration: BoxDecoration(
                         color: Colors.black.withValues(alpha: 0.72),
                         borderRadius: BorderRadius.circular(999),
@@ -191,38 +180,20 @@ class _PreviewScreenState extends State<PreviewScreen> {
                           SizedBox(width: 10),
                           Text(
                             'Developing film...',
-                            style: TextStyle(
-                              color: Color(0xFFFACC15),
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
+                            style: TextStyle(color: Color(0xFFFACC15), fontSize: 12.5, fontWeight: FontWeight.w600),
                           ),
                         ],
                       ),
                     ),
-                  Positioned(
-                    bottom: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        _showOriginal ? 'BEFORE' : 'Hold for Before / After',
-                        style: const TextStyle(fontSize: 11, color: Colors.white70),
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ),
           ),
           Container(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 26),
             decoration: const BoxDecoration(
-              color: Color(0xFF141418),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              color: Color(0xFF121216),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -236,10 +207,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   ],
                 ),
                 const SizedBox(height: 16),
-                SizedBox(
-                  height: 92,
-                  child: _buildActivePanel(),
-                ),
+                SizedBox(height: 92, child: _buildActivePanel()),
               ],
             ),
           ),
@@ -293,12 +261,12 @@ class _PreviewScreenState extends State<PreviewScreen> {
                 _developImage();
               },
               child: Container(
-                width: 108,
+                width: 96,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: active
-                      ? const Color(0xFFFACC15).withValues(alpha: 0.14)
-                      : Colors.white.withValues(alpha: 0.05),
+                      ? const Color(0xFFFACC15).withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.06),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                     color: active ? const Color(0xFFFACC15) : Colors.white12,
@@ -306,7 +274,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   ),
                 ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
@@ -317,13 +284,20 @@ class _PreviewScreenState extends State<PreviewScreen> {
                         fontSize: 13,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      look.description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white54, fontSize: 10.5),
-                    ),
+                    if (look.badge.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFACC15),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          look.badge,
+                          style: const TextStyle(color: Colors.black, fontSize: 9, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -361,7 +335,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                 decoration: BoxDecoration(
                   color: active
                       ? const Color(0xFFFACC15).withValues(alpha: 0.16)
-                      : Colors.white.withValues(alpha: 0.05),
+                      : Colors.white.withValues(alpha: 0.06),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: active ? const Color(0xFFFACC15) : Colors.white12,
@@ -393,13 +367,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
   ) {
     return Row(
       children: [
-        SizedBox(
-          width: 68,
-          child: Text(
-            label,
-            style: const TextStyle(color: Colors.white70, fontSize: 12.5),
-          ),
-        ),
+        SizedBox(width: 68, child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12.5))),
         Expanded(
           child: SliderTheme(
             data: SliderTheme.of(context).copyWith(

@@ -18,18 +18,8 @@ class DeviceCapabilityService {
         return DeviceCapabilities.fromMap(result);
       }
     } on PlatformException {
-      // Fallback safely without fake claims
+      // Safe fallback
     }
     return const DeviceCapabilities();
-  }
-
-  static Future<String> fetchThermalStatus() async {
-    if (!Platform.isAndroid) return 'UNKNOWN';
-    try {
-      final status = await _channel.invokeMethod<String>('getThermalStatus');
-      return status ?? 'UNKNOWN';
-    } on PlatformException {
-      return 'UNKNOWN';
-    }
   }
 }

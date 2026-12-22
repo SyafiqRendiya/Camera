@@ -1,10 +1,9 @@
 enum CameraMode {
-  photo('Photo', false),
-  video('Video', true),
-  proPhoto('Pro Photo', false),
-  proVideo('Pro Video', true),
-  autoFrame('Auto-Frame', false),
-  more('More', false);
+  street('JALANAN', false),
+  video('VIDEO', true),
+  photo('FOTO', false),
+  pro('PRO', false),
+  more('SELENGKAPNYA', false);
 
   final String label;
   final bool isVideo;
@@ -19,11 +18,13 @@ enum FramingState {
   capturing,
 }
 
+/// Portrait aspect ratio (width / height) for live WYSIWYG viewfinder crop
 enum AspectRatioOption {
-  r4x5('4:5', 4 / 5),
-  r3x4('3:4', 3 / 4),
   r1x1('1:1', 1.0),
-  r16x9('16:9', 16 / 9);
+  r3x4('3:4', 3 / 4),
+  r4x5('4:5', 4 / 5),
+  r9x16('9:16', 9 / 16),
+  full('Penuh', 0.0); // 0.0 means match screen
 
   final String label;
   final double value;
@@ -31,14 +32,24 @@ enum AspectRatioOption {
 }
 
 enum ZoomSpeed {
-  slow('Slow', 480),
-  cinematic('Cinematic', 320),
-  standard('Standard', 180),
-  fast('Fast', 75);
+  slow('Slow', 540),
+  cinematic('Cinematic', 360),
+  standard('Standard', 220),
+  fast('Fast', 95);
 
   final String label;
   final int durationMs;
   const ZoomSpeed(this.label, this.durationMs);
+}
+
+enum TimerOption {
+  off('Nonaktif', 0),
+  s3('3d', 3),
+  s10('10d', 10);
+
+  final String label;
+  final int seconds;
+  const TimerOption(this.label, this.seconds);
 }
 
 enum StabilizationPref {
@@ -53,15 +64,15 @@ enum StabilizationPref {
 }
 
 enum FilmLook {
-  clean('Clean', 'Asli tanpa color grade'),
-  gold('Gold 200', 'Warm vintage daylight'),
-  portra('Portra 400', 'Soft contrast & skin tone'),
-  cinestill('Cine 800T', 'Cool shadow & highlight glow'),
-  trix('Tri-X 400', 'Classic monochrome punch');
+  clean('Asli', ''),
+  gold('Gold', 'Film•C200'),
+  portra('Portra', 'Film•P400'),
+  cinestill('Cine', 'Film•800T'),
+  trix('Tri-X', 'B&W•400');
 
   final String label;
-  final String description;
-  const FilmLook(this.label, this.description);
+  final String badge;
+  const FilmLook(this.label, this.badge);
 }
 
 enum FrameStyle {
@@ -79,14 +90,12 @@ class OverlayConfig {
   final bool goldenRatio;
   final bool horizonLevel;
   final bool centerMarker;
-  final bool safeArea;
 
   const OverlayConfig({
     this.ruleOfThirds = true,
     this.goldenRatio = false,
     this.horizonLevel = true,
     this.centerMarker = true,
-    this.safeArea = false,
   });
 
   OverlayConfig copyWith({
@@ -94,14 +103,12 @@ class OverlayConfig {
     bool? goldenRatio,
     bool? horizonLevel,
     bool? centerMarker,
-    bool? safeArea,
   }) {
     return OverlayConfig(
       ruleOfThirds: ruleOfThirds ?? this.ruleOfThirds,
       goldenRatio: goldenRatio ?? this.goldenRatio,
       horizonLevel: horizonLevel ?? this.horizonLevel,
       centerMarker: centerMarker ?? this.centerMarker,
-      safeArea: safeArea ?? this.safeArea,
     );
   }
 }

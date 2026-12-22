@@ -7,7 +7,7 @@ import '../models/camera_models.dart';
 
 class ProcessParams {
   final String inputPath;
-  final double targetAspectRatio;
+  final double targetAspectRatio; // 0.0 means preserve native
   final FilmLook look;
   final double warmth;
   final double contrast;
@@ -35,29 +35,30 @@ class ImageProcessor {
   static Uint8List _processSync(ProcessParams params) {
     final rawBytes = File(params.inputPath).readAsBytesSync();
     img.Image? decoded = img.decodeImage(rawBytes);
-    if (decoded == null) {
-      throw Exception('Gagal decode foto');
-    }
+    if (decoded == null) throw Exception('Gagal decode foto');
 
     decoded = img.bakeOrientation(decoded);
 
-    final srcRatio = decoded.width / decoded.height;
-    int cropW = decoded.width;
-    int cropH = decoded.height;
-    if (srcRatio > params.targetAspectRatio) {
-      cropW = (decoded.height * params.targetAspectRatio).round();
-    } else {
-      cropH = (decoded.width / params.targetAspectRatio).round();
+    img.Image result = decoded;
+    if (params.targetAspectRatio > 0.01) {
+      final srcRatio = decoded.width / decoded.height;
+      int cropW = decoded.width;
+      int cropH = decoded.height;
+      if (srcRatio > params.targetAspectRatio) {
+        cropW = (decoded.height * params.targetAspectRatio).round();
+      } else {
+        cropH = (decoded.width / params.targetAspectRatio).round();
+      }
+      final offsetX = ((decoded.width - cropW) / 2).round();
+      final offsetY = ((decoded.height - cropH) / 2).round();
+      result = img.copyCrop(
+        decoded,
+        x: offsetX,
+        y: offsetY,
+        width: cropW,
+        height: cropH,
+      );
     }
-    final offsetX = ((decoded.width - cropW) / 2).round();
-    final offsetY = ((decoded.height - cropH) / 2).round();
-    img.Image result = img.copyCrop(
-      decoded,
-      x: offsetX,
-      y: offsetY,
-      width: cropW,
-      height: cropH,
-    );
 
     if (result.width > 1600) {
       result = img.copyResize(result, width: 1600);
@@ -67,34 +68,13 @@ class ImageProcessor {
       case FilmLook.clean:
         break;
       case FilmLook.gold:
-        result = _applyColorMatrix(
-          result,
-          rMul: 1.08,
-          gMul: 1.02,
-          bMul: 0.88,
-          contrast: 1.06,
-          saturation: 1.12,
-        );
+        result = _applyColorMatrix(result, rMul: 1.08, gMul: 1.02, bMul: 0.88, contrast: 1.06, saturation: 1.12);
         break;
       case FilmLook.portra:
-        result = _applyColorMatrix(
-          result,
-          rMul: 1.05,
-          gMul: 1.01,
-          bMul: 0.96,
-          contrast: 0.96,
-          saturation: 0.92,
-        );
+        result = _applyColorMatrix(result, rMul: 1.05, gMul: 1.01, bMul: 0.96, contrast: 0.96, saturation: 0.92);
         break;
       case FilmLook.cinestill:
-        result = _applyColorMatrix(
-          result,
-          rMul: 0.96,
-          gMul: 1.02,
-          bMul: 1.12,
-          contrast: 1.10,
-          saturation: 1.05,
-        );
+        result = _applyColorMatrix(result, rMul: 0.96, gMul: 1.02, bMul: 1.12, contrast: 1.10, saturation: 1.05);
         break;
       case FilmLook.trix:
         result = img.grayscale(result);
@@ -104,14 +84,7 @@ class ImageProcessor {
 
     if (params.warmth.abs() > 0.01) {
       final w = params.warmth;
-      result = _applyColorMatrix(
-        result,
-        rMul: 1.0 + (w * 0.14),
-        gMul: 1.0 + (w * 0.03),
-        bMul: 1.0 - (w * 0.14),
-        contrast: 1.0,
-        saturation: 1.0,
-      );
+      result = _applyColorMatrix(result, rMul: 1.0 + w * 0.14, gMul: 1.0 + w * 0.03, bMul: 1.0 - w * 0.14, contrast: 1.0, saturation: 1.0);
     }
 
     if ((params.contrast - 1.0).abs() > 0.01) {
@@ -141,11 +114,7 @@ class ImageProcessor {
     required double contrast,
     required double saturation,
   }) {
-    final out = img.adjustColor(
-      src,
-      contrast: contrast,
-      saturation: saturation,
-    );
+    final out = img.adjustColor(src, contrast: contrast, saturation: saturation);
     for (final pixel in out) {
       pixel.r = (pixel.r * rMul).clamp(0, 255);
       pixel.g = (pixel.g * gMul).clamp(0, 255);
@@ -163,8 +132,7 @@ class ImageProcessor {
         final dx = x - cx;
         final dy = y - cy;
         final normDist = sqrt(dx * dx + dy * dy) / maxDist;
-        final factor =
-            (1.0 - (normDist * normDist * amount * 0.72)).clamp(0.25, 1.0);
+        final factor = (1.0 - (normDist * normDist * amount * 0.72)).clamp(0.25, 1.0);
         final p = src.getPixel(x, y);
         p.r = (p.r * factor).clamp(0, 255);
         p.g = (p.g * factor).clamp(0, 255);
@@ -195,10 +163,7 @@ class ImageProcessor {
         ? img.ColorRgb8(18, 18, 20)
         : img.ColorRgb8(248, 248, 246);
 
-    final canvas = img.Image(
-      width: src.width + pad * 2,
-      height: src.height + pad + bottomExtra,
-    );
+    final canvas = img.Image(width: src.width + pad * 2, height: src.height + pad + bottomExtra);
     img.fill(canvas, color: bgColor);
     img.compositeImage(canvas, src, dstX: pad, dstY: pad);
     return canvas;

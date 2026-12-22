@@ -14,7 +14,7 @@ Future<void> main() async {
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: Brightness.light,
-      systemNavigationBarColor: Color(0xFF0A0A0C),
+      systemNavigationBarColor: Colors.black,
       systemNavigationBarIconBrightness: Brightness.light,
     ),
   );
@@ -41,12 +41,12 @@ class FramedProApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF0A0A0C),
+        scaffoldBackgroundColor: Colors.black,
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFFFACC15),
           secondary: Color(0xFF22C55E),
-          surface: Color(0xFF141418),
-          onPrimary: Color(0xFF0A0A0C),
+          surface: Color(0xFF121216),
+          onPrimary: Colors.black,
           onSurface: Colors.white,
         ),
         useMaterial3: true,

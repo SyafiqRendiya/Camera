@@ -1,7 +1,7 @@
 name: framed_camera_mvp
-description: "Flagship Professional Camera (Phase 1 & 2) — Real Camera2 capabilities, Arc Zoom Dial, Pro Controls, Adaptive Stabilization UI, Horizon Level, Video Recording & Framed Auto-Framing."
+description: "Framed Pro v3 — Flagship Liquid Glass UI, live WYSIWYG aspect ratio crop, smooth ease-in Arc Zoom with subtle 2% motion blur, Auto-Frame ML Kit, real Camera2 capabilities & Disposed CameraController fix."
 publish_to: 'none'
-version: 0.2.0+2
+version: 0.3.0+3
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
