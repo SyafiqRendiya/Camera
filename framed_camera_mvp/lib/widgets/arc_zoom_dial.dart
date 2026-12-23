@@ -3,9 +3,9 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-const Color kLimeAccent = Color(0xFFCCFF00);
+const Color kZoomAccent = Color(0xFFFACC15);
 
-/// Compact pill zoom selector (`0,6  1x  2  5  10  20`) matching mockup 1/2/4.
+/// Compact pill zoom selector (`0,6  1x  2  5  10  20`)
 class CompactZoomPill extends StatelessWidget {
   final double currentZoom;
   final double minZoom;
@@ -35,7 +35,7 @@ class CompactZoomPill extends StatelessWidget {
 
   String _fmt(double z, bool active) {
     if (z < 0.95) return z.toStringAsFixed(1).replaceAll('.', ',');
-    if (active && z == 1.0) return '1x';
+    if (active && (z - 1.0).abs() < 0.08) return '1x';
     if ((z - z.round()).abs() < 0.08) return '${z.round()}${active ? 'x' : ''}';
     return '${z.toStringAsFixed(1).replaceAll('.', ',')}${active ? 'x' : ''}';
   }
@@ -57,20 +57,20 @@ class CompactZoomPill extends StatelessWidget {
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
           child: Container(
-            height: 30,
+            height: 32,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.42),
+              color: Colors.black.withValues(alpha: 0.44),
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.22),
-                width: 0.75,
+                color: Colors.white.withValues(alpha: 0.24),
+                width: 0.8,
               ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: presets.map((p) {
-                final active = (currentZoom - p).abs() < (p >= 5 ? 0.8 : 0.2);
+                final active = (currentZoom - p).abs() < (p >= 5 ? 0.8 : 0.22);
                 return GestureDetector(
                   onTap: () {
                     HapticFeedback.selectionClick();
@@ -80,16 +80,22 @@ class CompactZoomPill extends StatelessWidget {
                       onZoomChanged(p);
                     }
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      color: active ? Colors.white.withValues(alpha: 0.16) : Colors.transparent,
+                    ),
                     child: Text(
                       active ? _fmt(currentZoom, true) : _fmt(p, false),
                       style: TextStyle(
                         fontSize: active ? 12.5 : 11.5,
                         fontWeight: active ? FontWeight.w800 : FontWeight.w600,
                         color: active
-                            ? kLimeAccent
-                            : Colors.white.withValues(alpha: 0.90),
+                            ? kZoomAccent
+                            : Colors.white.withValues(alpha: 0.88),
                       ),
                     ),
                   ),
@@ -103,8 +109,8 @@ class CompactZoomPill extends StatelessWidget {
   }
 }
 
-/// Full translucent dome rising from the bottom edge behind the mode pill & shutter,
-/// matching the user's mockup `HDR.jpg`!
+/// TRUE geometric circular dome (no oval stretching!) rising from the bottom edge
+/// sharing the EXACT same radius & center between clip path, ticks, dots, and labels.
 class ArcZoomDome extends StatefulWidget {
   final double currentZoom;
   final double minZoom;
@@ -179,7 +185,11 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
-        final h = math.min(w * 0.86, 330.0);
+        // Perfect circle geometry shared by Clipper + Painter + Labels
+        final radius = w * 0.78;
+        final topOffset = 10.0;
+        final center = Offset(w / 2, radius + topOffset);
+        final domeHeight = math.min(radius * 0.92, 340.0);
         final currentFrac = _zoomToFrac(widget.currentZoom);
         final presets = _presets;
 
@@ -191,36 +201,38 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
           },
           child: SizedBox(
             width: w,
-            height: h,
+            height: domeHeight,
             child: ClipPath(
-              clipper: _BottomDomeClipper(),
+              clipper: _TrueCircleDomeClipper(center: center, radius: radius),
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
                 child: Container(
                   width: w,
-                  height: h,
+                  height: domeHeight,
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        Colors.black.withValues(alpha: 0.44),
-                        Colors.black.withValues(alpha: 0.72),
+                        Colors.black.withValues(alpha: 0.46),
+                        Colors.black.withValues(alpha: 0.74),
                       ],
                     ),
                   ),
                   child: Stack(
                     children: [
                       CustomPaint(
-                        size: Size(w, h),
-                        painter: _DomeTicksPainter(
+                        size: Size(w, domeHeight),
+                        painter: _TrueCircleTicksPainter(
+                          center: center,
+                          radius: radius,
                           currentFrac: currentFrac,
                           presetFracs: presets.map(_zoomToFrac).toList(),
                         ),
                       ),
-                      ..._buildCurvedLabels(w, h, currentFrac, presets),
+                      ..._buildCurvedLabels(center, radius, currentFrac, presets),
                       Positioned(
-                        top: 34,
+                        top: topOffset + 32,
                         left: 0,
                         right: 0,
                         child: Center(
@@ -229,8 +241,8 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
                             child: Text(
                               _fmt(widget.currentZoom),
                               style: const TextStyle(
-                                color: kLimeAccent,
-                                fontSize: 13.5,
+                                color: kZoomAccent,
+                                fontSize: 14,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -249,24 +261,22 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
   }
 
   List<Widget> _buildCurvedLabels(
-    double w,
-    double h,
+    Offset center,
+    double radius,
     double currentFrac,
     List<double> presets,
   ) {
-    final radius = w * 0.62;
-    final center = Offset(w / 2, radius + 6);
-    const sweepPerFull = 0.62;
+    const sweepPerFull = 0.56;
     final items = <Widget>[];
 
     for (final p in presets) {
-      if ((widget.currentZoom - p).abs() < 0.14) continue;
+      if ((widget.currentZoom - p).abs() < 0.16) continue;
       final pf = _zoomToFrac(p);
       final delta = pf - currentFrac;
       final angle = -math.pi / 2 + delta * sweepPerFull * math.pi;
-      if (angle < -math.pi * 0.80 || angle > -math.pi * 0.20) continue;
+      if (angle < -math.pi * 0.78 || angle > -math.pi * 0.22) continue;
 
-      final labelR = radius - 38;
+      final labelR = radius - 42;
       final x = center.dx + math.cos(angle) * labelR;
       final y = center.dy + math.sin(angle) * labelR;
       final txt = p < 0.95
@@ -291,7 +301,7 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
                   child: Text(
                     txt,
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.90),
+                      color: Colors.white.withValues(alpha: 0.92),
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -307,36 +317,52 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
   }
 }
 
-class _BottomDomeClipper extends CustomClipper<Path> {
+class _TrueCircleDomeClipper extends CustomClipper<Path> {
+  final Offset center;
+  final double radius;
+
+  _TrueCircleDomeClipper({required this.center, required this.radius});
+
   @override
   Path getClip(Size size) {
-    final path = Path();
-    path.moveTo(0, size.height);
-    path.lineTo(0, size.height * 0.44);
-    path.quadraticBezierTo(size.width / 2, -size.height * 0.44, size.width, size.height * 0.44);
-    path.lineTo(size.width, size.height);
-    path.close();
-    return path;
+    return Path()
+      ..addOval(Rect.fromCircle(center: center, radius: radius))
+      ..close();
   }
 
   @override
-  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+  bool shouldReclip(covariant _TrueCircleDomeClipper oldClipper) =>
+      oldClipper.center != center || oldClipper.radius != radius;
 }
 
-class _DomeTicksPainter extends CustomPainter {
+class _TrueCircleTicksPainter extends CustomPainter {
+  final Offset center;
+  final double radius;
   final double currentFrac;
   final List<double> presetFracs;
 
-  _DomeTicksPainter({
+  _TrueCircleTicksPainter({
+    required this.center,
+    required this.radius,
     required this.currentFrac,
     required this.presetFracs,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final radius = size.width * 0.62;
-    final center = Offset(size.width / 2, radius + 6);
-    const sweepPerFull = 0.62;
+    const sweepPerFull = 0.56;
+
+    // Subtle crisp rim along the exact circle
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius - 0.5),
+      -math.pi * 0.80,
+      math.pi * 0.60,
+      false,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.24)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
 
     const total = 36;
     for (int i = 0; i <= total; i++) {
@@ -364,24 +390,24 @@ class _DomeTicksPainter extends CustomPainter {
         final pt = Offset(center.dx + math.cos(angle) * dotR, center.dy + math.sin(angle) * dotR);
         canvas.drawCircle(
           pt,
-          2.6,
-          Paint()..color = Colors.white.withValues(alpha: 0.80),
+          2.3,
+          Paint()..color = Colors.white.withValues(alpha: 0.76),
         );
       }
     }
 
-    // Active center lime-yellow tick
+    // Center active indicator
     canvas.drawLine(
-      Offset(size.width / 2, 10),
-      Offset(size.width / 2, 30),
+      Offset(center.dx, center.dy - radius + 4),
+      Offset(center.dx, center.dy - radius + 28),
       Paint()
-        ..color = kLimeAccent
+        ..color = kZoomAccent
         ..strokeWidth = 2.6
         ..strokeCap = StrokeCap.round,
     );
   }
 
   @override
-  bool shouldRepaint(covariant _DomeTicksPainter oldDelegate) =>
-      oldDelegate.currentFrac != currentFrac;
+  bool shouldRepaint(covariant _TrueCircleTicksPainter oldDelegate) =>
+      oldDelegate.currentFrac != currentFrac || oldDelegate.radius != radius;
 }

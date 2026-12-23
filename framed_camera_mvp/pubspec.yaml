@@ -1,7 +1,7 @@
 name: framed_camera_mvp
 description: "Framed Pro v5 — Full Flagship Camera with Native Camera2 Pro Engine, Audio dB Meter, Active Horizon Lock, Focus Peaking, Zebra Stripes, Histogram/Waveform, .cube LUT Import, Multi-Frame Night/Long Exposure Stacking, Panorama Stitcher, Doc/Whiteboard Scanner, Tilt-Shift, Portrait Bokeh, and PRO Presets."
 publish_to: 'none'
-version: 0.6.0+6
+version: 0.7.0+7
 
 environment:
   sdk: '>=3.2.0 <4.0.0'

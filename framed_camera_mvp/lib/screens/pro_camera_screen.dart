@@ -28,7 +28,7 @@ class ProCameraScreen extends StatefulWidget {
 
 class _ProCameraScreenState extends State<ProCameraScreen>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
-  static const Color _lime = Color(0xFFCCFF00);
+  static const Color _accent = Color(0xFFFACC15);
 
   List<CameraDescription> _cameras = [];
   int _cameraIndex = 0;
@@ -38,7 +38,11 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   bool _useNativeEngine = false;
 
   DeviceCapabilities _caps = const DeviceCapabilities();
-  OverlayConfig _overlays = const OverlayConfig(ruleOfThirds: false, horizonLevel: false, centerMarker: false);
+  OverlayConfig _overlays = const OverlayConfig(
+    ruleOfThirds: true,
+    horizonLevel: false,
+    centerMarker: false,
+  );
 
   CameraMode _mode = CameraMode.photo;
   SubModeTag _subMode = SubModeTag.none;
@@ -50,18 +54,23 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   bool _lutEnabled = false;
   bool _hdrEnabled = false;
   bool _logEnabled = false;
+  bool _livePhotoEnabled = false;
+  bool _liquidGlassBlur = true;
+
   VideoStabMode _videoStabMode = VideoStabMode.ois;
   VideoBitrateOption _videoBitrate = VideoBitrateOption.b24;
-  int _videoFps = 30;
-  final ZoomSpeed _zoomSpeed = ZoomSpeed.cinematic;
+  String _videoResolution = '1080P'; // 720P, 1080P, 2K, 4K
+  int _videoFps = 30; // 24, 30, 60
 
-  // Smooth spring zoom
+  // Smooth THROTTLED zoom engine (eliminates flicker & lag!)
+  final ValueNotifier<double> _zoomNotifier = ValueNotifier<double>(1.0);
   double _currentZoom = 1.0;
   double _targetZoom = 1.0;
-  double _zoomVelocity = 0.0;
   double _minZoom = 1.0;
-  double _maxZoom = 8.0;
+  double _maxZoom = 10.0;
   bool _zoomDialExpanded = false;
+  bool _zoomCallInFlight = false;
+  int _lastZoomPushMs = 0;
   late final Ticker _ticker;
   double _animPhase = 0.0;
 
@@ -86,17 +95,17 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   double _wbKelvin = 5500;
   String _activeProParam = 'EV';
 
-  // UI state
+  // Popovers & Drawers (animated!)
+  String? _activePopover; // 'flash' | 'stab' | 'res' | 'ratio' | 'guides' | 'tools'
   bool _showTopMenu = false;
   bool _showFilters = false;
   bool _showProBar = false;
   bool _showCapabilities = false;
   bool _showPresets = false;
-  bool _autoFrameEnabled = false;
   bool _macroOn = false;
   bool _apertureBokehOn = false;
 
-  // Recording / Capture / Pano
+  // Recording / Capture
   bool _isRecording = false;
   int _recordSeconds = 0;
   Timer? _recordTimer;
@@ -114,7 +123,6 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   ObjectDetector? _detector;
   Rect? _detectedBox;
 
-  // Mode labels matching the user's mockup order
   static const List<String> _pillModes = ['JALANAN', 'VIDEO', 'FOTO', 'POTRET', 'PRO', 'LAIN'];
   int _pillIndex = 2; // FOTO
 
@@ -145,7 +153,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
     _accelSub = accelerometerEventStream().listen((e) {
       final raw = math.atan2(e.x, e.y) * 180.0 / math.pi;
       final smoothed = _rollDegrees * 0.86 + raw * 0.14;
-      if ((smoothed - _rollDegrees).abs() > 0.2 && mounted) {
+      if ((smoothed - _rollDegrees).abs() > 0.4 && mounted && (_overlays.horizonLevel || _videoStabMode == VideoStabMode.horizonLock)) {
         setState(() => _rollDegrees = smoothed);
       }
     });
@@ -156,22 +164,38 @@ class _ProCameraScreenState extends State<ProCameraScreen>
     }
   }
 
+  /// Snappy, non-blocking zoom interpolator: ZERO flickering, ZERO lag!
   void _onTick(Duration elapsed) {
     _animPhase = elapsed.inMilliseconds / 1000.0;
     final diff = _targetZoom - _currentZoom;
-    if (diff.abs() > 0.002) {
-      final prev = _currentZoom;
-      _currentZoom += diff * _zoomSpeed.springFactor;
-      _zoomVelocity = (_currentZoom - prev).abs();
-      if (_useNativeEngine) {
-        DeviceCapabilityService.applyNativeParams({'zoom': _currentZoom});
-      } else if (_controller != null && _controller!.value.isInitialized) {
-        _controller!.setZoomLevel(_currentZoom);
+    if (diff.abs() > 0.006) {
+      // Smooth exponential ramp (~280ms from 1x -> 5x)
+      _currentZoom += diff * 0.24;
+      if ((_targetZoom - _currentZoom).abs() <= 0.01) {
+        _currentZoom = _targetZoom;
       }
-      if (mounted) setState(() {});
-    } else if (_zoomVelocity > 0.001) {
-      _zoomVelocity *= 0.65;
-      if (mounted) setState(() {});
+      _zoomNotifier.value = _currentZoom;
+
+      final nowMs = elapsed.inMilliseconds;
+      final shouldPush = (nowMs - _lastZoomPushMs >= 32) || _currentZoom == _targetZoom;
+      if (shouldPush && !_zoomCallInFlight) {
+        _lastZoomPushMs = nowMs;
+        _pushZoomHardware(_currentZoom);
+      }
+    }
+  }
+
+  Future<void> _pushZoomHardware(double z) async {
+    _zoomCallInFlight = true;
+    try {
+      if (_useNativeEngine) {
+        await DeviceCapabilityService.applyNativeParams({'zoom': z});
+      } else if (_controller != null && _controller!.value.isInitialized) {
+        await _controller!.setZoomLevel(z.clamp(_minZoom, _maxZoom));
+      }
+    } catch (_) {
+    } finally {
+      _zoomCallInFlight = false;
     }
   }
 
@@ -185,9 +209,20 @@ class _ProCameraScreenState extends State<ProCameraScreen>
     }
     await prev?.dispose();
 
+    ResolutionPreset preset;
+    if (_subMode == SubModeTag.highRes || _videoResolution == '4K') {
+      preset = ResolutionPreset.max;
+    } else if (_videoResolution == '2K') {
+      preset = ResolutionPreset.ultraHigh;
+    } else if (_videoResolution == '720P') {
+      preset = ResolutionPreset.high;
+    } else {
+      preset = ResolutionPreset.veryHigh;
+    }
+
     final ctrl = CameraController(
       desc,
-      _subMode == SubModeTag.highRes ? ResolutionPreset.max : ResolutionPreset.veryHigh,
+      preset,
       enableAudio: true,
       imageFormatGroup: ImageFormatGroup.jpeg,
     );
@@ -209,6 +244,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
         _maxZoom = maxZ.clamp(2.0, 20.0);
         _currentZoom = _currentZoom.clamp(_minZoom, _maxZoom);
         _targetZoom = _currentZoom;
+        _zoomNotifier.value = _currentZoom;
         _minEv = minE;
         _maxEv = maxE;
       });
@@ -221,38 +257,47 @@ class _ProCameraScreenState extends State<ProCameraScreen>
     setState(() {
       _pillIndex = idx;
       _zoomDialExpanded = false;
+      _activePopover = null;
       switch (idx) {
-        case 0: // JALANAN
+        case 0:
           _mode = CameraMode.street;
           _subMode = SubModeTag.none;
           _showProBar = false;
           break;
-        case 1: // VIDEO
+        case 1:
           _mode = CameraMode.video;
           _subMode = SubModeTag.none;
           _showProBar = false;
           break;
-        case 2: // FOTO
+        case 2:
           _mode = CameraMode.photo;
           _subMode = SubModeTag.none;
           _showProBar = false;
           break;
-        case 3: // POTRET
+        case 3:
           _mode = CameraMode.photo;
           _subMode = SubModeTag.portrait;
           _apertureBokehOn = true;
           _showProBar = false;
           break;
-        case 4: // PRO
+        case 4:
           _mode = CameraMode.pro;
           _subMode = SubModeTag.none;
           _showProBar = true;
           break;
-        case 5: // LAIN
+        case 5:
           _mode = CameraMode.more;
           _showProBar = false;
           break;
       }
+    });
+  }
+
+  void _togglePopover(String name) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _activePopover = _activePopover == name ? null : name;
+      _showTopMenu = false;
     });
   }
 
@@ -320,26 +365,15 @@ class _ProCameraScreenState extends State<ProCameraScreen>
     _isSwitching = false;
   }
 
-  Future<void> _cycleFlash() async {
-    const order = [FlashMode.off, FlashMode.auto, FlashMode.always, FlashMode.torch];
-    final next = order[(order.indexOf(_flashMode) + 1) % order.length];
-    setState(() => _flashMode = next);
+  Future<void> _setFlash(FlashMode mode) async {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _flashMode = mode;
+      _activePopover = null;
+    });
     if (!_useNativeEngine) {
-      await _controller?.setFlashMode(next);
+      await _controller?.setFlashMode(mode);
     }
-  }
-
-  void _cycleVideoStab() {
-    final list = _caps.supportedVideoStabModes;
-    final nextIdx = (list.indexOf(_videoStabMode) + 1) % list.length;
-    setState(() => _videoStabMode = list[nextIdx]);
-    _pushNativeParams();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(milliseconds: 900),
-        content: Text('Stabilisasi: ${_videoStabMode.label} (${_videoStabMode.hint})'),
-      ),
-    );
   }
 
   Future<void> _launchGoogleLens() async {
@@ -365,6 +399,13 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   }
 
   Future<void> _handleTapToFocus(TapUpDetails d, BoxConstraints box) async {
+    if (_activePopover != null || _showTopMenu) {
+      setState(() {
+        _activePopover = null;
+        _showTopMenu = false;
+      });
+      return;
+    }
     final local = d.localPosition;
     setState(() {
       _showFocusReticle = true;
@@ -382,23 +423,6 @@ class _ProCameraScreenState extends State<ProCameraScreen>
         await _controller!.setFocusPoint(Offset(nx, ny));
         await _controller!.setExposurePoint(Offset(nx, ny));
       } catch (_) {}
-    }
-  }
-
-  void _toggleAutoFrame() {
-    setState(() => _autoFrameEnabled = !_autoFrameEnabled);
-    if (_autoFrameEnabled) {
-      _detector ??= ObjectDetector(
-        options: ObjectDetectorOptions(
-          mode: DetectionMode.single,
-          classifyObjects: true,
-          multipleObjects: false,
-        ),
-      );
-      _detectedBox = const Rect.fromLTWH(92, 160, 176, 220);
-      _targetZoom = (1.18).clamp(_minZoom, _maxZoom);
-    } else {
-      _detectedBox = null;
     }
   }
 
@@ -663,6 +687,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
+    _zoomNotifier.dispose();
     _accelSub?.cancel();
     _audioSub?.cancel();
     _recordTimer?.cancel();
@@ -675,7 +700,6 @@ class _ProCameraScreenState extends State<ProCameraScreen>
 
   @override
   Widget build(BuildContext context) {
-    final motionBlurSigma = (_zoomVelocity * 18.0).clamp(0.0, 1.8);
     final isHorizonLock = _mode.isVideo && _videoStabMode == VideoStabMode.horizonLock;
     final topPad = MediaQuery.of(context).padding.top;
     final bottomPad = MediaQuery.of(context).padding.bottom;
@@ -689,7 +713,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
           Align(
             alignment: _aspectRatio == AspectRatioOption.full
                 ? Alignment.center
-                : const Alignment(0, -0.34),
+                : const Alignment(0, -0.30),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 double vw = constraints.maxWidth;
@@ -703,7 +727,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                   }
                 }
                 return AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
+                  duration: const Duration(milliseconds: 240),
                   curve: Curves.easeOutCubic,
                   width: vw,
                   height: vh,
@@ -726,7 +750,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                         );
                       } else {
                         preview = const Center(
-                          child: CircularProgressIndicator(color: _lime),
+                          child: CircularProgressIndicator(color: _accent),
                         );
                       }
 
@@ -737,16 +761,6 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                             angle: -_rollDegrees * math.pi / 180.0,
                             child: preview,
                           ),
-                        );
-                      }
-
-                      if (motionBlurSigma > 0.05) {
-                        preview = ImageFiltered(
-                          imageFilter: ImageFilter.blur(
-                            sigmaX: motionBlurSigma,
-                            sigmaY: motionBlurSigma,
-                          ),
-                          child: preview,
                         );
                       }
 
@@ -765,7 +779,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                               showFocusReticle: _showFocusReticle,
                               focusPoint: _focusPoint,
                               evValue: _evValue,
-                              isAutoFrameActive: _autoFrameEnabled && !_mode.isVideo,
+                              isAutoFrameActive: false,
                               subjectRect: _detectedBox,
                               phase: _animPhase,
                             ),
@@ -782,7 +796,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
           // 2. Live HUD (REC badge, Histogram, Audio dB)
           if (_overlays.histogram || _overlays.audioMeter || _isRecording)
             Positioned(
-              top: topPad + 58,
+              top: topPad + 60,
               left: 16,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -796,8 +810,8 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        'REC  ${_formatRecTime(_recordSeconds)}  •  ${_videoFps}fps',
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                        'REC  ${_formatRecTime(_recordSeconds)}  •  $_videoResolution ${_videoFps}fps',
+                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
                       ),
                     ),
                   if (_overlays.histogram)
@@ -814,79 +828,73 @@ class _ProCameraScreenState extends State<ProCameraScreen>
               ),
             ),
 
-          // 3. Top Glossy Liquid Glass Two-Capsule Bar (exact mockup!)
+          // 3. Top Two-Capsule Liquid Glass Bar
           if (_mode != CameraMode.more)
             Positioned(
               top: topPad + 10,
-              left: 16,
-              right: 16,
+              left: 14,
+              right: 14,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   // LEFT CAPSULE
                   if (_mode.isVideo)
-                    GlassSurface(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                      child: GestureDetector(
-                        onTap: () => setState(() => _videoFps = _videoFps == 30 ? 60 : 30),
+                    GestureDetector(
+                      onTap: () => _togglePopover('res'),
+                      child: GlassSurface(
+                        enableBlur: _liquidGlassBlur,
+                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text(
-                              '1080P',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
                             Text(
-                              '$_videoFps',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w900,
-                              ),
+                              _videoResolution,
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800),
                             ),
                             const SizedBox(width: 2),
-                            const Text(
-                              'FPS',
-                              style: TextStyle(
-                                color: Colors.white70,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w700,
-                              ),
+                            const Text('RES', style: TextStyle(color: Colors.white60, fontSize: 8.5, fontWeight: FontWeight.w700)),
+                            const SizedBox(width: 8),
+                            Text(
+                              '$_videoFps',
+                              style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w900),
                             ),
+                            const SizedBox(width: 2),
+                            const Text('FPS', style: TextStyle(color: Colors.white60, fontSize: 8.5, fontWeight: FontWeight.w700)),
                           ],
                         ),
                       ),
                     )
                   else
                     GlassSurface(
+                      enableBlur: _liquidGlassBlur,
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           GestureDetector(
-                            onTap: _toggleAutoFrame,
+                            onTap: () => _togglePopover('flash'),
+                            child: Icon(
+                              _flashMode == FlashMode.off
+                                  ? Icons.flash_off_rounded
+                                  : (_flashMode == FlashMode.auto
+                                      ? Icons.flash_auto_rounded
+                                      : (_flashMode == FlashMode.torch
+                                          ? Icons.highlight_rounded
+                                          : Icons.flash_on_rounded)),
+                              size: 20,
+                              color: _flashMode == FlashMode.off ? Colors.white : _accent,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _livePhotoEnabled = !_livePhotoEnabled);
+                            },
                             child: Icon(
                               Icons.motion_photos_on_rounded,
                               size: 20,
-                              color: _autoFrameEnabled ? _lime : _lime.withValues(alpha: 0.88),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          GestureDetector(
-                            onTap: _cycleFlash,
-                            child: Icon(
-                              _flashMode == FlashMode.off
-                                  ? Icons.bolt_rounded
-                                  : (_flashMode == FlashMode.auto
-                                      ? Icons.flash_auto_rounded
-                                      : Icons.flash_on_rounded),
-                              size: 20,
-                              color: _flashMode == FlashMode.off ? _lime : const Color(0xFFFFD600),
+                              color: _livePhotoEnabled ? _accent : Colors.white.withValues(alpha: 0.85),
                             ),
                           ),
                         ],
@@ -895,38 +903,42 @@ class _ProCameraScreenState extends State<ProCameraScreen>
 
                   // RIGHT CAPSULE
                   GlassSurface(
+                    enableBlur: _liquidGlassBlur,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (_mode.isVideo) ...[
                           GestureDetector(
-                            onTap: _cycleVideoStab,
-                            child: Icon(
-                              Icons.vibration_rounded,
-                              size: 20,
-                              color: _videoStabMode == VideoStabMode.off ? Colors.white60 : _lime,
-                            ),
-                          ),
-                          const SizedBox(width: 9),
-                          GestureDetector(
-                            onTap: _cycleFlash,
+                            onTap: () => _togglePopover('flash'),
                             child: Icon(
                               _flashMode == FlashMode.off
                                   ? Icons.flash_off_rounded
                                   : Icons.flash_on_rounded,
                               size: 20,
-                              color: _flashMode == FlashMode.off ? Colors.white : _lime,
+                              color: _flashMode == FlashMode.off ? Colors.white : _accent,
                             ),
                           ),
-                          const SizedBox(width: 9),
-                          SlashedBadge(
+                          const SizedBox(width: 10),
+                          GestureDetector(
+                            onTap: () => _togglePopover('stab'),
+                            child: Icon(
+                              Icons.vibration_rounded,
+                              size: 20,
+                              color: _videoStabMode == VideoStabMode.off ? Colors.white60 : _accent,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          VerticalBadgeButton(
                             label: 'LOG',
                             active: _logEnabled,
-                            onTap: () => setState(() => _logEnabled = !_logEnabled),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _logEnabled = !_logEnabled);
+                            },
                           ),
                         ] else ...[
-                          SlashedBadge(
+                          VerticalBadgeButton(
                             label: 'LUT',
                             active: _lutEnabled,
                             onTap: () {
@@ -938,16 +950,25 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                             },
                           ),
                           const SizedBox(width: 8),
-                          SlashedBadge(
+                          VerticalBadgeButton(
                             label: 'HDR',
                             active: _hdrEnabled,
-                            onTap: () => setState(() => _hdrEnabled = !_hdrEnabled),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _hdrEnabled = !_hdrEnabled);
+                            },
                           ),
                         ],
                         const SizedBox(width: 10),
                         GestureDetector(
-                          onTap: () => setState(() => _showTopMenu = !_showTopMenu),
-                          child: const Icon(Icons.menu_rounded, size: 22, color: Colors.white),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _showTopMenu = !_showTopMenu;
+                              _activePopover = null;
+                            });
+                          },
+                          child: const Icon(Icons.apps_rounded, size: 22, color: _accent),
                         ),
                       ],
                     ),
@@ -956,7 +977,27 @@ class _ProCameraScreenState extends State<ProCameraScreen>
               ),
             ),
 
-          // 4. Countdown Overlay
+          // 4. Smooth Animated Popover Boxes for Flash / Stab / Resolution+FPS
+          Positioned(
+            top: topPad + 60,
+            left: 14,
+            right: 14,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: Tween<Offset>(begin: const Offset(0, -0.15), end: Offset.zero).animate(
+                    CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+                  ),
+                  child: child,
+                ),
+              ),
+              child: _buildActivePopover(),
+            ),
+          ),
+
+          // 5. Countdown Overlay
           if (_countdown > 0)
             Center(
               child: Text(
@@ -964,50 +1005,73 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                 style: const TextStyle(
                   fontSize: 96,
                   fontWeight: FontWeight.w900,
-                  color: _lime,
+                  color: _accent,
                 ),
               ),
             ),
 
-          // 5. Full Bottom Translucent Arc Zoom Dome (behind Mode Pill & Shutter!)
-          if (_mode != CameraMode.more && _zoomDialExpanded && !_showFilters)
+          // 6. TRUE Circular Arc Zoom Dome (behind Mode Pill & Shutter)
+          if (_mode != CameraMode.more)
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              child: ArcZoomDome(
-                currentZoom: _currentZoom,
-                minZoom: _minZoom,
-                maxZoom: _maxZoom,
-                onZoomChanged: (z) => setState(() => _targetZoom = z.clamp(_minZoom, _maxZoom)),
-                onClose: () => setState(() => _zoomDialExpanded = false),
+              child: IgnorePointer(
+                ignoring: !_zoomDialExpanded || _showFilters,
+                child: AnimatedSlide(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  offset: (_zoomDialExpanded && !_showFilters) ? Offset.zero : const Offset(0, 1),
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 200),
+                    opacity: (_zoomDialExpanded && !_showFilters) ? 1.0 : 0.0,
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _zoomNotifier,
+                      builder: (_, z, __) => ArcZoomDome(
+                        currentZoom: z,
+                        minZoom: _minZoom,
+                        maxZoom: _maxZoom,
+                        onZoomChanged: (nz) => _targetZoom = nz.clamp(_minZoom, _maxZoom),
+                        onClose: () => setState(() => _zoomDialExpanded = false),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
 
-          // 6. Side Circular Icons (Macro / f on left, Venn Filter on right) + Compact Zoom Pill
+          // 7. Side Circular Icons + Compact Zoom Pill (RAISED for comfy reach!)
           if (_mode != CameraMode.more && !_zoomDialExpanded)
             Positioned(
               left: 16,
               right: 16,
-              bottom: bottomPad + 168,
+              bottom: bottomPad + 196,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_showFilters)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _buildFilterStrip(),
-                    ),
-                  if (_showProBar || _mode == CameraMode.pro)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: _buildProControlsBar(),
-                    ),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    child: _showFilters
+                        ? Padding(
+                            key: const ValueKey('filters'),
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _buildFilterStrip(),
+                          )
+                        : const SizedBox.shrink(key: ValueKey('no-filters')),
+                  ),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    child: (_showProBar || _mode == CameraMode.pro)
+                        ? Padding(
+                            key: const ValueKey('probar'),
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: _buildProControlsBar(),
+                          )
+                        : const SizedBox.shrink(key: ValueKey('no-probar')),
+                  ),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      // Bottom-left icon: Macro (Photo) OR f Aperture (Video)
                       GlassCircleButton(
                         active: _mode.isVideo ? _apertureBokehOn : _macroOn,
                         onTap: () {
@@ -1028,27 +1092,25 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                                   fontFamily: 'serif',
                                   fontStyle: FontStyle.italic,
                                   fontSize: 20,
-                                  color: _apertureBokehOn ? _lime : Colors.white,
-                                  fontWeight: FontWeight.w500,
+                                  color: _apertureBokehOn ? _accent : Colors.white,
                                 ),
                               )
                             : Icon(
                                 Icons.local_florist_outlined,
                                 size: 20,
-                                color: _macroOn ? _lime : Colors.white,
+                                color: _macroOn ? _accent : Colors.white,
                               ),
                       ),
-
-                      // Compact Zoom Pill
-                      CompactZoomPill(
-                        currentZoom: _currentZoom,
-                        minZoom: _minZoom,
-                        maxZoom: _maxZoom,
-                        onZoomChanged: (z) => setState(() => _targetZoom = z.clamp(_minZoom, _maxZoom)),
-                        onExpand: () => setState(() => _zoomDialExpanded = true),
+                      ValueListenableBuilder<double>(
+                        valueListenable: _zoomNotifier,
+                        builder: (_, z, __) => CompactZoomPill(
+                          currentZoom: z,
+                          minZoom: _minZoom,
+                          maxZoom: _maxZoom,
+                          onZoomChanged: (nz) => _targetZoom = nz.clamp(_minZoom, _maxZoom),
+                          onExpand: () => setState(() => _zoomDialExpanded = true),
+                        ),
                       ),
-
-                      // Bottom-right Filter Venn icon
                       GlassCircleButton(
                         active: _showFilters || _look != FilmLook.clean,
                         onTap: () {
@@ -1061,7 +1123,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                         child: Icon(
                           Icons.filter_vintage_outlined,
                           size: 20,
-                          color: (_showFilters || _look != FilmLook.clean) ? _lime : Colors.white,
+                          color: (_showFilters || _look != FilmLook.clean) ? _accent : Colors.white,
                         ),
                       ),
                     ],
@@ -1070,22 +1132,21 @@ class _ProCameraScreenState extends State<ProCameraScreen>
               ),
             ),
 
-          // 7. Bottom Mode Capsule Pill + Shutter Row (stays crisp over black OR over Arc Dome!)
+          // 8. Bottom Mode Capsule Pill + Shutter Row (RAISED higher!)
           if (_mode != CameraMode.more)
             Positioned(
               left: 0,
               right: 0,
-              bottom: bottomPad + 20,
+              bottom: bottomPad + 42,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // Centered Glass Mode Pill
                   GlassSurface(
-                    blurSigma: 18,
+                    enableBlur: _liquidGlassBlur,
                     glossy: false,
-                    tintColor: Colors.black.withValues(alpha: 0.34),
+                    tintColor: Colors.black.withValues(alpha: 0.36),
                     border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.62),
+                      color: Colors.white.withValues(alpha: 0.56),
                       width: 0.9,
                     ),
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -1097,7 +1158,8 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                           final active = i == _pillIndex;
                           return GestureDetector(
                             onTap: () => _selectPillMode(i),
-                            child: Padding(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
                               padding: const EdgeInsets.symmetric(horizontal: 12),
                               child: Text(
                                 _pillModes[i],
@@ -1107,7 +1169,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                                   letterSpacing: 0.5,
                                   fontWeight: active ? FontWeight.w800 : FontWeight.w600,
                                   color: active
-                                      ? _lime
+                                      ? _accent
                                       : Colors.white.withValues(alpha: 0.80),
                                 ),
                               ),
@@ -1117,13 +1179,10 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
-
-                  // Shutter Row
+                  const SizedBox(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
-                      // Rounded-square Thumbnail with white border
                       Container(
                         width: 56,
                         height: 56,
@@ -1137,8 +1196,6 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                             ? Image.file(_lastThumbnail!, fit: BoxFit.cover)
                             : const Icon(Icons.photo_outlined, color: Colors.white70),
                       ),
-
-                      // Shutter (White in Photo, Red in Video)
                       GestureDetector(
                         onTap: _onShutterPressed,
                         child: Container(
@@ -1150,7 +1207,8 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                             border: Border.all(color: Colors.white, width: 2.0),
                           ),
                           child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 160),
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
                             decoration: BoxDecoration(
                               color: (_mode.isVideo || _subMode == SubModeTag.timelapse)
                                   ? const Color(0xFFFF1F1F)
@@ -1160,8 +1218,6 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                           ),
                         ),
                       ),
-
-                      // Flip Camera circular dark glass
                       GestureDetector(
                         onTap: _flipCamera,
                         child: Container(
@@ -1184,13 +1240,31 @@ class _ProCameraScreenState extends State<ProCameraScreen>
               ),
             ),
 
-          // 8. Fullscreen More Modes Grid
+          // 9. Fullscreen More Modes Grid
           if (_mode == CameraMode.more) _buildMoreGrid(),
 
-          // 9. Top Dropdown Menu
-          if (_showTopMenu) _buildTopDropdownDrawer(),
+          // 10. Top Sliding Quick Settings Drawer (slides from top like `image_17995a.jpg`,
+          //     3x3 circular icons matching `image_179956.jpg`!)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(
+              ignoring: !_showTopMenu,
+              child: AnimatedSlide(
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+                offset: _showTopMenu ? Offset.zero : const Offset(0, -1),
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 200),
+                  opacity: _showTopMenu ? 1.0 : 0.0,
+                  child: _buildTopQuickSettingsDrawer(),
+                ),
+              ),
+            ),
+          ),
 
-          // 10. Capabilities & Presets Modals
+          // 11. Modals
           if (_showCapabilities) _buildCapabilitiesModal(),
           if (_showPresets) _buildPresetsModal(),
         ],
@@ -1198,8 +1272,407 @@ class _ProCameraScreenState extends State<ProCameraScreen>
     );
   }
 
+  Widget _buildActivePopover() {
+    switch (_activePopover) {
+      case 'flash':
+        final opts = [
+          (FlashMode.off, 'OFF', Icons.flash_off_rounded),
+          (FlashMode.auto, 'AUTO', Icons.flash_auto_rounded),
+          (FlashMode.always, 'ON', Icons.flash_on_rounded),
+          (FlashMode.torch, 'TORCH', Icons.highlight_rounded),
+        ];
+        return GlassSurface(
+          key: const ValueKey('pop-flash'),
+          borderRadius: 18,
+          enableBlur: _liquidGlassBlur,
+          tintColor: Colors.black.withValues(alpha: 0.72),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: opts.map((o) {
+              final sel = _flashMode == o.$1;
+              return GestureDetector(
+                onTap: () => _setFlash(o.$1),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: sel ? _accent : Colors.white10,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(o.$3, size: 16, color: sel ? Colors.black : Colors.white),
+                      const SizedBox(width: 4),
+                      Text(
+                        o.$2,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: sel ? Colors.black : Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        );
+
+      case 'stab':
+        return GlassSurface(
+          key: const ValueKey('pop-stab'),
+          borderRadius: 18,
+          enableBlur: _liquidGlassBlur,
+          tintColor: Colors.black.withValues(alpha: 0.72),
+          padding: const EdgeInsets.all(10),
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: _caps.supportedVideoStabModes.map((m) {
+              final sel = _videoStabMode == m;
+              return GestureDetector(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    _videoStabMode = m;
+                    _activePopover = null;
+                  });
+                  _pushNativeParams();
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: sel ? _accent : Colors.white10,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        m.label,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: sel ? Colors.black : Colors.white,
+                        ),
+                      ),
+                      Text(
+                        m.hint,
+                        style: TextStyle(
+                          fontSize: 9,
+                          color: sel ? Colors.black87 : Colors.white60,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        );
+
+      case 'res':
+        final resolutions = ['720P', '1080P', '2K', '4K'];
+        final fpsOptions = [24, 30, 60];
+        return GlassSurface(
+          key: const ValueKey('pop-res'),
+          borderRadius: 18,
+          enableBlur: _liquidGlassBlur,
+          tintColor: Colors.black.withValues(alpha: 0.76),
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: resolutions.map((res) {
+                  final sel = _videoResolution == res;
+                  return GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _videoResolution = res);
+                      if (!_useNativeEngine && _cameras.isNotEmpty) {
+                        _initCamera(_cameras[_cameraIndex]);
+                      }
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: sel ? _accent : Colors.white10,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        res,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: sel ? Colors.black : Colors.white,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: fpsOptions.map((fps) {
+                  final sel = _videoFps == fps;
+                  return GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _videoFps = fps);
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: sel ? const Color(0xFF22C55E) : Colors.white10,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '$fps FPS',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: sel ? Colors.black : Colors.white,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        );
+
+      default:
+        return const SizedBox.shrink(key: ValueKey('pop-none'));
+    }
+  }
+
+  Widget _buildTopQuickSettingsDrawer() {
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(28)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(18, MediaQuery.of(context).padding.top + 8, 18, 22),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.86),
+            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(28)),
+            border: Border(
+              bottom: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Pengaturan Cepat',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    onPressed: () => setState(() => _showTopMenu = false),
+                  ),
+                ],
+              ),
+              // Quick Ratio & Timer strip (compact top like `image_17995a.jpg`)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: AspectRatioOption.values.map((r) {
+                    final sel = _aspectRatio == r;
+                    return GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _aspectRatio = r);
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: sel ? _accent.withValues(alpha: 0.18) : Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          r.label,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: sel ? _accent : Colors.white,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 16),
+              // 3x3 Circular Icon Grid matching `image_179956.jpg`!
+              Wrap(
+                spacing: 24,
+                runSpacing: 16,
+                alignment: WrapAlignment.center,
+                children: [
+                  QuickSettingCircleTile(
+                    icon: Icon(
+                      _flashMode == FlashMode.off ? Icons.flash_off_rounded : Icons.flash_on_rounded,
+                      color: _flashMode == FlashMode.off ? Colors.white : _accent,
+                    ),
+                    label: 'FLASH',
+                    active: _flashMode != FlashMode.off,
+                    onTap: () {
+                      setState(() => _showTopMenu = false);
+                      _togglePopover('flash');
+                    },
+                  ),
+                  QuickSettingCircleTile(
+                    icon: Icon(
+                      Icons.vibration_rounded,
+                      color: _videoStabMode == VideoStabMode.off ? Colors.white : _accent,
+                    ),
+                    label: 'STABILISASI',
+                    active: _videoStabMode != VideoStabMode.off,
+                    onTap: () {
+                      setState(() => _showTopMenu = false);
+                      _togglePopover('stab');
+                    },
+                  ),
+                  QuickSettingCircleTile(
+                    icon: Text(
+                      _aspectRatio.label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: _aspectRatio == AspectRatioOption.r3x4 ? Colors.white : _accent,
+                      ),
+                    ),
+                    label: 'RASIO',
+                    active: _aspectRatio != AspectRatioOption.r3x4,
+                    onTap: () {
+                      final vals = AspectRatioOption.values;
+                      final next = vals[(vals.indexOf(_aspectRatio) + 1) % vals.length];
+                      setState(() => _aspectRatio = next);
+                    },
+                  ),
+                  QuickSettingCircleTile(
+                    icon: Text(
+                      _videoResolution,
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
+                    ),
+                    label: 'KUALITAS',
+                    active: _videoResolution != '1080P' || _videoFps != 30,
+                    onTap: () {
+                      setState(() => _showTopMenu = false);
+                      _togglePopover('res');
+                    },
+                  ),
+                  QuickSettingCircleTile(
+                    icon: const Text(
+                      '±',
+                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, color: Colors.white),
+                    ),
+                    label: 'EKSPOSUR',
+                    active: _showProBar,
+                    onTap: () => setState(() {
+                      _showProBar = !_showProBar;
+                      _showTopMenu = false;
+                    }),
+                  ),
+                  QuickSettingCircleTile(
+                    icon: Icon(
+                      Icons.grid_on_rounded,
+                      color: _overlays.ruleOfThirds ? _accent : Colors.white,
+                    ),
+                    label: 'PANDUAN',
+                    active: _overlays.ruleOfThirds,
+                    onTap: () => setState(() {
+                      _overlays = _overlays.copyWith(
+                        ruleOfThirds: !_overlays.ruleOfThirds,
+                        horizonLevel: !_overlays.horizonLevel,
+                      );
+                    }),
+                  ),
+                  QuickSettingCircleTile(
+                    icon: Icon(
+                      Icons.show_chart_rounded,
+                      color: (_overlays.histogram || _overlays.audioMeter) ? _accent : Colors.white,
+                    ),
+                    label: 'ALAT',
+                    active: _overlays.histogram || _overlays.audioMeter,
+                    onTap: () {
+                      final next = !(_overlays.histogram || _overlays.audioMeter);
+                      setState(() {
+                        _overlays = _overlays.copyWith(
+                          histogram: next,
+                          audioMeter: next,
+                          focusPeaking: next,
+                        );
+                      });
+                      _toggleAudioMeter(next);
+                    },
+                  ),
+                  QuickSettingCircleTile(
+                    icon: Icon(
+                      Icons.blur_on_rounded,
+                      color: _liquidGlassBlur ? _accent : Colors.white,
+                    ),
+                    label: 'LIQUID GLASS',
+                    active: _liquidGlassBlur,
+                    onTap: () => setState(() => _liquidGlassBlur = !_liquidGlassBlur),
+                  ),
+                  QuickSettingCircleTile(
+                    icon: Icon(
+                      Icons.settings_outlined,
+                      color: _useNativeEngine ? const Color(0xFF22C55E) : _accent,
+                    ),
+                    label: _useNativeEngine ? 'CAM2 ON' : 'PENGATURAN',
+                    active: true,
+                    onTap: () => _switchEngine(!_useNativeEngine),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  QuickSettingCircleTile(
+                    icon: const Icon(Icons.info_outline_rounded, color: Colors.white),
+                    label: 'TENTANG',
+                    active: false,
+                    onTap: () => setState(() {
+                      _showTopMenu = false;
+                      _showCapabilities = true;
+                    }),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFilterStrip() {
     return GlassSurface(
+      enableBlur: _liquidGlassBlur,
       borderRadius: 16,
       tintColor: Colors.black.withValues(alpha: 0.56),
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
@@ -1217,13 +1690,13 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                   color: Colors.white12,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: _customLut != null ? _lime : Colors.white24,
+                    color: _customLut != null ? _accent : Colors.white24,
                   ),
                 ),
                 child: const Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.file_upload_outlined, color: _lime, size: 18),
+                    Icon(Icons.file_upload_outlined, color: _accent, size: 18),
                     Text('.cube', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700)),
                   ],
                 ),
@@ -1234,6 +1707,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
               return GestureDetector(
                 onTap: () => setState(() {
                   _lutEnabled = false;
+                  _logEnabled = l == FilmLook.logFlat;
                   _look = l;
                 }),
                 child: Container(
@@ -1247,7 +1721,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                           color: l.swatch,
                           borderRadius: BorderRadius.circular(9),
                           border: Border.all(
-                            color: sel ? _lime : Colors.white24,
+                            color: sel ? _accent : Colors.white24,
                             width: sel ? 2.0 : 0.8,
                           ),
                         ),
@@ -1259,7 +1733,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                         style: TextStyle(
                           fontSize: 9.5,
                           fontWeight: sel ? FontWeight.w800 : FontWeight.w500,
-                          color: sel ? _lime : Colors.white70,
+                          color: sel ? _accent : Colors.white70,
                         ),
                       ),
                     ],
@@ -1276,8 +1750,9 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   Widget _buildProControlsBar() {
     final params = ['EV', 'ISO', 'S', 'MF', 'WB'];
     return GlassSurface(
+      enableBlur: _liquidGlassBlur,
       borderRadius: 16,
-      tintColor: Colors.black.withValues(alpha: 0.64),
+      tintColor: Colors.black.withValues(alpha: 0.66),
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1311,9 +1786,9 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                       margin: const EdgeInsets.symmetric(horizontal: 2),
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       decoration: BoxDecoration(
-                        color: sel ? _lime.withValues(alpha: 0.22) : Colors.white10,
+                        color: sel ? _accent.withValues(alpha: 0.22) : Colors.white10,
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: sel ? _lime : Colors.transparent),
+                        border: Border.all(color: sel ? _accent : Colors.transparent),
                       ),
                       child: Column(
                         children: [
@@ -1321,7 +1796,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                             p,
                             style: TextStyle(
                               fontSize: 9,
-                              color: sel ? _lime : Colors.white60,
+                              color: sel ? _accent : Colors.white60,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -1341,7 +1816,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                   decoration: BoxDecoration(
-                    color: _aeLocked ? _lime : Colors.white12,
+                    color: _aeLocked ? _accent : Colors.white12,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
@@ -1391,14 +1866,14 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                 setState(() => _manualExposure = !_manualExposure);
                 _pushNativeParams();
               },
-              child: Text(_manualExposure ? 'MAN' : 'AUTO', style: const TextStyle(color: _lime, fontSize: 10.5)),
+              child: Text(_manualExposure ? 'MAN' : 'AUTO', style: const TextStyle(color: _accent, fontSize: 10.5)),
             ),
             Expanded(
               child: Slider(
                 value: _iso.toDouble().clamp(_caps.minIso.toDouble(), _caps.maxIso.toDouble()),
                 min: _caps.minIso.toDouble(),
                 max: _caps.maxIso.toDouble(),
-                activeColor: _lime,
+                activeColor: _accent,
                 onChanged: (v) {
                   setState(() {
                     _manualExposure = true;
@@ -1418,14 +1893,14 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                 setState(() => _shutterAngle180 = !_shutterAngle180);
                 _pushNativeParams();
               },
-              child: Text(_shutterAngle180 ? '180°' : 'TV', style: const TextStyle(color: _lime, fontSize: 10.5)),
+              child: Text(_shutterAngle180 ? '180°' : 'TV', style: const TextStyle(color: _accent, fontSize: 10.5)),
             ),
             Expanded(
               child: Slider(
                 value: _shutterDenom.toDouble().clamp(4, 2000),
                 min: 4,
                 max: 2000,
-                activeColor: _lime,
+                activeColor: _accent,
                 onChanged: (v) {
                   setState(() {
                     _manualExposure = true;
@@ -1473,7 +1948,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                 value: _wbKelvin.clamp(2500, 8500),
                 min: 2500,
                 max: 8500,
-                activeColor: _lime,
+                activeColor: _accent,
                 onChanged: (v) {
                   setState(() {
                     _wbPreset = WbPreset.daylight;
@@ -1491,7 +1966,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                 });
                 _pushNativeParams();
               },
-              child: const Text('AWB', style: TextStyle(color: _lime, fontSize: 10.5)),
+              child: const Text('AWB', style: TextStyle(color: _accent, fontSize: 10.5)),
             ),
           ],
         );
@@ -1500,7 +1975,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
           value: _evValue.clamp(_minEv, _maxEv),
           min: _minEv,
           max: _maxEv,
-          activeColor: _lime,
+          activeColor: _accent,
           onChanged: (v) {
             setState(() => _evValue = v);
             if (_useNativeEngine) {
@@ -1586,150 +2061,10 @@ class _ProCameraScreenState extends State<ProCameraScreen>
           ),
           TextButton(
             onPressed: () => _selectPillMode(2),
-            child: const Text('KEMBALI KE FOTO', style: TextStyle(color: _lime)),
+            child: const Text('KEMBALI KE FOTO', style: TextStyle(color: _accent)),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildTopDropdownDrawer() {
-    return Positioned(
-      top: 0,
-      left: 0,
-      right: 0,
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-          child: Container(
-            padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 10, 16, 18),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.84),
-              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
-              border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.14))),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Pengaturan Cepat', style: TextStyle(fontWeight: FontWeight.w700)),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded),
-                      onPressed: () => setState(() => _showTopMenu = false),
-                    ),
-                  ],
-                ),
-                // Engine switch
-                Wrap(
-                  spacing: 6,
-                  children: [
-                    ChoiceChip(
-                      label: const Text('CAMX (Stabil)'),
-                      selected: !_useNativeEngine,
-                      selectedColor: _lime,
-                      labelStyle: TextStyle(color: !_useNativeEngine ? Colors.black : Colors.white, fontSize: 11.5),
-                      onSelected: (_) => _switchEngine(false),
-                    ),
-                    ChoiceChip(
-                      label: const Text('CAM2 (Manual Native)'),
-                      selected: _useNativeEngine,
-                      selectedColor: const Color(0xFF22C55E),
-                      labelStyle: TextStyle(color: _useNativeEngine ? Colors.black : Colors.white, fontSize: 11.5),
-                      onSelected: (_) => _switchEngine(true),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                // Aspect Ratio
-                Wrap(
-                  spacing: 6,
-                  children: AspectRatioOption.values.map((r) {
-                    final sel = _aspectRatio == r;
-                    return ChoiceChip(
-                      label: Text(r.label),
-                      selected: sel,
-                      selectedColor: _lime,
-                      labelStyle: TextStyle(color: sel ? Colors.black : Colors.white, fontSize: 12),
-                      onSelected: (_) => setState(() => _aspectRatio = r),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 6),
-                // Timer
-                Wrap(
-                  spacing: 6,
-                  children: TimerOption.values.map((t) {
-                    final sel = _timer == t;
-                    return ChoiceChip(
-                      label: Text('Timer ${t.label}'),
-                      selected: sel,
-                      selectedColor: _lime,
-                      labelStyle: TextStyle(color: sel ? Colors.black : Colors.white, fontSize: 11.5),
-                      onSelected: (_) => setState(() => _timer = t),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 8),
-                // Overlays
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _overlayChip('Grid 3×3', _overlays.ruleOfThirds,
-                        (v) => _overlays = _overlays.copyWith(ruleOfThirds: v)),
-                    _overlayChip('Horizon', _overlays.horizonLevel,
-                        (v) => _overlays = _overlays.copyWith(horizonLevel: v)),
-                    _overlayChip('Focus Peak', _overlays.focusPeaking,
-                        (v) => _overlays = _overlays.copyWith(focusPeaking: v)),
-                    _overlayChip('Zebra', _overlays.zebraStripes,
-                        (v) => _overlays = _overlays.copyWith(zebraStripes: v)),
-                    _overlayChip('Histogram', _overlays.histogram,
-                        (v) => _overlays = _overlays.copyWith(histogram: v)),
-                    _overlayChip('Audio dB', _overlays.audioMeter, (v) {
-                      _overlays = _overlays.copyWith(audioMeter: v);
-                      _toggleAudioMeter(v);
-                    }),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    TextButton.icon(
-                      onPressed: () => setState(() {
-                        _showTopMenu = false;
-                        _showCapabilities = true;
-                      }),
-                      icon: const Icon(Icons.memory_rounded, size: 18, color: _lime),
-                      label: const Text('Hardware Audit', style: TextStyle(color: _lime)),
-                    ),
-                    TextButton.icon(
-                      onPressed: () {
-                        setState(() => _showTopMenu = false);
-                        _launchGoogleLens();
-                      },
-                      icon: const Icon(Icons.center_focus_strong_rounded, size: 18, color: Colors.white),
-                      label: const Text('Google Lens', style: TextStyle(color: Colors.white)),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _overlayChip(String label, bool active, ValueChanged<bool> onChanged) {
-    return FilterChip(
-      label: Text(label, style: TextStyle(fontSize: 11, color: active ? Colors.black : Colors.white)),
-      selected: active,
-      selectedColor: _lime,
-      onSelected: (v) => setState(() => onChanged(v)),
     );
   }
 
@@ -1754,7 +2089,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Device Capabilities (Camera2)', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              const Text('Tentang & Hardware (Camera2)', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
               IconButton(
                 icon: const Icon(Icons.close_rounded),
                 onPressed: () => setState(() => _showCapabilities = false),
@@ -1822,7 +2157,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                 return ListTile(
                   title: Text(p.name),
                   subtitle: Text('ISO ${p.iso} • 1/${p.shutterDenom} • ${p.kelvin.round()}K • ${p.lookName}'),
-                  trailing: const Icon(Icons.play_arrow_rounded, color: _lime),
+                  trailing: const Icon(Icons.play_arrow_rounded, color: _accent),
                   onTap: () => _applyPreset(p),
                 );
               },
