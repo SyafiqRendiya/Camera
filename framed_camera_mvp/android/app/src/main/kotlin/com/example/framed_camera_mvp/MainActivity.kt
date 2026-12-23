@@ -894,7 +894,11 @@ class NativeCamera2Controller(
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setOutputFile(outFile.absolutePath)
             recorder.setVideoEncodingBitRate(bitrate.coerceIn(4_000_000, 100_000_000))
-            recorder.setVideoFrameRate(fps.coerceIn(24, 60))
+            val camChars = try { cameraManager.getCameraCharacteristics(activeCameraId) } catch (_: Exception) { null }
+            val fpsRanges = camChars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
+            val bestFpsRange = fpsRanges.minByOrNull { kotlin.math.abs(it.upper - fps) + kotlin.math.abs(it.lower - fps) }
+            val actualFps = (bestFpsRange?.upper ?: fps).coerceIn(24, 60)
+            recorder.setVideoFrameRate(actualFps)
             recorder.setVideoSize(1920, 1080)
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
