@@ -13,6 +13,7 @@ class PreviewScreen extends StatefulWidget {
   final bool docEnhance;
   final bool tiltShift;
   final bool portraitBokeh;
+  final double bokehStrength;
   final List<double>? customLutMatrix;
 
   const PreviewScreen({
@@ -25,6 +26,7 @@ class PreviewScreen extends StatefulWidget {
     this.docEnhance = false,
     this.tiltShift = false,
     this.portraitBokeh = false,
+    this.bokehStrength = 0.65,
     this.customLutMatrix,
   });
 
@@ -59,6 +61,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
         docEnhance: widget.docEnhance,
         tiltShift: widget.tiltShift,
         portraitBokeh: widget.portraitBokeh,
+        bokehStrength: widget.bokehStrength,
         customLutMatrix: widget.customLutMatrix,
       );
       await Gal.putImage(processed.path);

@@ -16,6 +16,7 @@ class ImageProcessor {
     bool docEnhance = false,
     bool tiltShift = false,
     bool portraitBokeh = false,
+    double bokehStrength = 0.65,
     List<double>? customLutMatrix,
   }) async {
     final bytes = await inputFile.readAsBytes();
@@ -47,7 +48,7 @@ class ImageProcessor {
     }
 
     if (portraitBokeh) {
-      _applyRadialBokeh(decoded);
+      _applyRadialBokeh(decoded, strength: bokehStrength);
     }
 
     if (grain > 0.01 && !docEnhance) {
@@ -263,8 +264,9 @@ class ImageProcessor {
     }
   }
 
-  static void _applyRadialBokeh(img.Image src) {
-    final blurred = img.gaussianBlur(img.Image.from(src), radius: 8);
+  static void _applyRadialBokeh(img.Image src, {double strength = 0.65}) {
+    final r = (2 + (strength.clamp(0.0, 1.0) * 12)).round();
+    final blurred = img.gaussianBlur(img.Image.from(src), radius: r);
     final cx = src.width * 0.5;
     final cy = src.height * 0.46;
     final maxR = math.min(src.width, src.height) * 0.48;

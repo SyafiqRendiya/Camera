@@ -4,8 +4,7 @@ import 'package:flutter/services.dart';
 
 const Color kZoomAccent = Color(0xFFFACC15);
 
-/// Compact pill zoom selector (`0,6  1x  2  5  10`) — pure flat glass, no gradients.
-/// Tapping `1x` always jumps back to 1.0x! Long-press / swipe opens the arc wheel.
+/// Compact pill zoom selector (`0,6  1x  2  5  10`).
 class CompactZoomPill extends StatelessWidget {
   final double currentZoom;
   final double minZoom;
@@ -102,8 +101,9 @@ class CompactZoomPill extends StatelessWidget {
   }
 }
 
-/// Ultra-light Realme/iPhone-style smooth circular arc dial (`image_16c77a.jpg`).
-/// NO heavy BackdropFilter inside drag rebuilds, NO gradients, pure silky 120Hz feel!
+/// Realme/iPhone-style ultra-light zoom wheel:
+/// THICK ticks appear ONLY at integer zooms (1x, 2x, 3x, 4x, 5x, ...),
+/// thin short ticks for decimals in between!
 class ArcZoomDome extends StatefulWidget {
   final double currentZoom;
   final double minZoom;
@@ -127,31 +127,18 @@ class ArcZoomDome extends StatefulWidget {
 class _ArcZoomDomeState extends State<ArcZoomDome> {
   int _lastTick = -1;
 
-  List<double> get _presets {
-    final base = <double>[];
-    if (widget.minZoom <= 0.72) base.add(0.6);
-    base.add(1.0);
-    if (widget.maxZoom >= 2.0) base.add(2.0);
-    if (widget.maxZoom >= 5.0) base.add(5.0);
-    if (widget.maxZoom >= 10.0) base.add(10.0);
-    return base;
-  }
-
   double _zoomToFrac(double zoom) {
     final minZ = widget.minZoom.clamp(0.5, 1.0);
-    final maxZ = math.max(widget.maxZoom, 2.0).clamp(2.0, 20.0);
-    final logMin = math.log(minZ);
-    final logMax = math.log(maxZ);
-    return ((math.log(zoom.clamp(minZ, maxZ)) - logMin) / (logMax - logMin))
+    final maxZ = math.max(widget.maxZoom, 2.0).clamp(2.0, 12.0);
+    return ((math.log(zoom.clamp(minZ, maxZ)) - math.log(minZ)) /
+            (math.log(maxZ) - math.log(minZ)))
         .clamp(0.0, 1.0);
   }
 
   double _fracToZoom(double frac) {
     final minZ = widget.minZoom.clamp(0.5, 1.0);
-    final maxZ = math.max(widget.maxZoom, 2.0).clamp(2.0, 20.0);
-    final logMin = math.log(minZ);
-    final logMax = math.log(maxZ);
-    return math.exp(logMin + frac.clamp(0.0, 1.0) * (logMax - logMin));
+    final maxZ = math.max(widget.maxZoom, 2.0).clamp(2.0, 12.0);
+    return math.exp(math.log(minZ) + frac.clamp(0.0, 1.0) * (math.log(maxZ) - math.log(minZ)));
   }
 
   String _fmt(double z) {
@@ -161,11 +148,10 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
   }
 
   void _handleDrag(DragUpdateDetails d, double width) {
-    // Super light & responsive horizontal drag
-    final deltaFrac = -d.delta.dx / (width * 0.85);
+    final deltaFrac = -d.delta.dx / (width * 0.72);
     final nextFrac = (_zoomToFrac(widget.currentZoom) + deltaFrac).clamp(0.0, 1.0);
     final nextZoom = _fracToZoom(nextFrac);
-    final tick = (nextFrac * 44).round();
+    final tick = (nextZoom * 5).round();
     if (tick != _lastTick) {
       _lastTick = tick;
       HapticFeedback.selectionClick();
@@ -175,21 +161,30 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
 
   @override
   Widget build(BuildContext context) {
+    final minZ = widget.minZoom.clamp(0.5, 1.0);
+    final maxZ = math.max(widget.maxZoom, 2.0).clamp(2.0, 12.0);
+    final labelInts = <double>[
+      if (minZ <= 0.72) 0.6,
+      1.0,
+      if (maxZ >= 2.0) 2.0,
+      if (maxZ >= 5.0) 5.0,
+      if (maxZ >= 10.0) 10.0,
+    ];
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
-        final radius = w * 0.62;
-        const topOffset = 8.0;
+        final radius = w * 0.68;
+        const topOffset = 10.0;
         final center = Offset(w / 2, radius + topOffset);
         const height = 148.0;
         final currentFrac = _zoomToFrac(widget.currentZoom);
-        final presets = _presets;
 
         return GestureDetector(
           behavior: HitTestBehavior.translucent,
           onHorizontalDragUpdate: (d) => _handleDrag(d, w),
           onTapUp: (d) {
-            if (d.localPosition.dy < 22) widget.onClose();
+            if (d.localPosition.dy < 24) widget.onClose();
           },
           child: SizedBox(
             width: w,
@@ -198,14 +193,53 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
               children: [
                 CustomPaint(
                   size: Size(w, height),
-                  painter: _LightArcPainter(
+                  painter: _IntegerArcPainter(
                     center: center,
                     radius: radius,
+                    minZoom: minZ,
+                    maxZoom: maxZ,
                     currentFrac: currentFrac,
-                    presetFracs: presets.map(_zoomToFrac).toList(),
                   ),
                 ),
-                ..._buildLabels(center, radius, currentFrac, presets),
+                ...labelInts.map((z) {
+                  if ((widget.currentZoom - z).abs() < 0.16) return const SizedBox.shrink();
+                  final zFrac = _zoomToFrac(z);
+                  final angle = -math.pi / 2 + (zFrac - currentFrac) * 0.62 * math.pi;
+                  if (angle < -math.pi * 0.78 || angle > -math.pi * 0.22) {
+                    return const SizedBox.shrink();
+                  }
+                  final labelR = radius - 38;
+                  final x = center.dx + math.cos(angle) * labelR;
+                  final y = center.dy + math.sin(angle) * labelR;
+                  final txt = z < 0.95 ? '0,6' : '${z.round()}';
+                  return Positioned(
+                    left: x - 18,
+                    top: y - 12,
+                    child: Transform.rotate(
+                      angle: angle + math.pi / 2,
+                      child: GestureDetector(
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          widget.onZoomChanged(z);
+                        },
+                        child: SizedBox(
+                          width: 36,
+                          height: 24,
+                          child: Center(
+                            child: Text(
+                              txt,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
                 Positioned(
                   top: topOffset + 34,
                   left: 0,
@@ -244,79 +278,30 @@ class _ArcZoomDomeState extends State<ArcZoomDome> {
       },
     );
   }
-
-  List<Widget> _buildLabels(
-    Offset center,
-    double radius,
-    double currentFrac,
-    List<double> presets,
-  ) {
-    const sweepPerFull = 0.56;
-    final items = <Widget>[];
-    for (final p in presets) {
-      if ((widget.currentZoom - p).abs() < 0.14) continue;
-      final pf = _zoomToFrac(p);
-      final delta = pf - currentFrac;
-      final angle = -math.pi / 2 + delta * sweepPerFull * math.pi;
-      if (angle < -math.pi * 0.78 || angle > -math.pi * 0.22) continue;
-
-      final labelR = radius - 38;
-      final x = center.dx + math.cos(angle) * labelR;
-      final y = center.dy + math.sin(angle) * labelR;
-      final txt = p < 0.95 ? p.toStringAsFixed(1).replaceAll('.', ',') : '${p.round()}';
-
-      items.add(
-        Positioned(
-          left: x - 18,
-          top: y - 12,
-          child: Transform.rotate(
-            angle: angle + math.pi / 2,
-            child: GestureDetector(
-              onTap: () {
-                HapticFeedback.lightImpact();
-                widget.onZoomChanged(p);
-              },
-              child: SizedBox(
-                width: 36,
-                height: 24,
-                child: Center(
-                  child: Text(
-                    txt,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    return items;
-  }
 }
 
-class _LightArcPainter extends CustomPainter {
+class _IntegerArcPainter extends CustomPainter {
   final Offset center;
   final double radius;
+  final double minZoom;
+  final double maxZoom;
   final double currentFrac;
-  final List<double> presetFracs;
 
-  _LightArcPainter({
+  _IntegerArcPainter({
     required this.center,
     required this.radius,
+    required this.minZoom,
+    required this.maxZoom,
     required this.currentFrac,
-    required this.presetFracs,
   });
+
+  double _zToF(double z) =>
+      ((math.log(z.clamp(minZoom, maxZoom)) - math.log(minZoom)) /
+              (math.log(maxZoom) - math.log(minZoom)))
+          .clamp(0.0, 1.0);
 
   @override
   void paint(Canvas canvas, Size size) {
-    const sweepPerFull = 0.56;
-
-    // Flat semi-transparent arc backing (zero gradient, zero lag!)
     final fillPath = Path()
       ..addArc(
         Rect.fromCircle(center: center, radius: radius),
@@ -326,10 +311,7 @@ class _LightArcPainter extends CustomPainter {
       ..lineTo(size.width, size.height)
       ..lineTo(0, size.height)
       ..close();
-    canvas.drawPath(
-      fillPath,
-      Paint()..color = Colors.black.withValues(alpha: 0.42),
-    );
+    canvas.drawPath(fillPath, Paint()..color = Colors.black.withValues(alpha: 0.42));
 
     canvas.drawArc(
       Rect.fromCircle(center: center, radius: radius),
@@ -342,38 +324,49 @@ class _LightArcPainter extends CustomPainter {
         ..strokeWidth = 1.0,
     );
 
-    const total = 48;
-    for (int i = 0; i <= total; i++) {
-      final f = i / total;
-      final delta = f - currentFrac;
-      final angle = -math.pi / 2 + delta * sweepPerFull * math.pi;
+    // Draw subtle decimal ticks every 0.2x from minZ..maxZ
+    final decimalPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.28)
+      ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round;
+    for (double z = 0.6; z <= maxZoom; z += 0.2) {
+      if (z < minZoom) continue;
+      final isInt = (z - z.round()).abs() < 0.05;
+      if (isInt) continue; // integer ticks drawn thick below!
+      final f = _zToF(z);
+      final angle = -math.pi / 2 + (f - currentFrac) * 0.62 * math.pi;
       if (angle < -math.pi * 0.78 || angle > -math.pi * 0.22) continue;
-
-      final isMajor = i % 6 == 0 || presetFracs.any((pf) => (pf - f).abs() < 0.018);
-      final innerR = radius - (isMajor ? 18.0 : 10.0);
-      final outerR = radius - 1.5;
-
-      canvas.drawLine(
-        Offset(center.dx + math.cos(angle) * innerR, center.dy + math.sin(angle) * innerR),
-        Offset(center.dx + math.cos(angle) * outerR, center.dy + math.sin(angle) * outerR),
-        Paint()
-          ..color = Colors.white.withValues(alpha: isMajor ? 0.90 : 0.36)
-          ..strokeWidth = isMajor ? 1.8 : 1.0
-          ..strokeCap = StrokeCap.round,
-      );
+      final p1 = Offset(center.dx + math.cos(angle) * (radius - 9), center.dy + math.sin(angle) * (radius - 9));
+      final p2 = Offset(center.dx + math.cos(angle) * (radius - 2), center.dy + math.sin(angle) * (radius - 2));
+      canvas.drawLine(p1, p2, decimalPaint);
     }
 
+    // Draw THICK long ticks ONLY at integer zooms (1x, 2x, 3x, 4x, 5x, ...)
+    final intPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.94)
+      ..strokeWidth = 2.4
+      ..strokeCap = StrokeCap.round;
+    for (int zi = 1; zi <= maxZoom.floor(); zi++) {
+      final f = _zToF(zi.toDouble());
+      final angle = -math.pi / 2 + (f - currentFrac) * 0.62 * math.pi;
+      if (angle < -math.pi * 0.78 || angle > -math.pi * 0.22) continue;
+      final p1 = Offset(center.dx + math.cos(angle) * (radius - 20), center.dy + math.sin(angle) * (radius - 20));
+      final p2 = Offset(center.dx + math.cos(angle) * (radius - 1), center.dy + math.sin(angle) * (radius - 1));
+      canvas.drawLine(p1, p2, intPaint);
+    }
+
+    // Center active indicator
     canvas.drawLine(
       Offset(center.dx, center.dy - radius - 2),
       Offset(center.dx, center.dy - radius + 24),
       Paint()
         ..color = kZoomAccent
-        ..strokeWidth = 2.4
+        ..strokeWidth = 2.6
         ..strokeCap = StrokeCap.round,
     );
   }
 
   @override
-  bool shouldRepaint(covariant _LightArcPainter oldDelegate) =>
+  bool shouldRepaint(covariant _IntegerArcPainter oldDelegate) =>
       oldDelegate.currentFrac != currentFrac || oldDelegate.radius != radius;
 }

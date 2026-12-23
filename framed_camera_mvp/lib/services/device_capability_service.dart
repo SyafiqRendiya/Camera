@@ -51,6 +51,35 @@ class DeviceCapabilityService {
     }
   }
 
+  static Future<void> startGyroLog() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('startGyroLog');
+    } on PlatformException {}
+  }
+
+  static Future<Map<dynamic, dynamic>?> stopGyroLog() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<Map<dynamic, dynamic>>('stopGyroLog');
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static Future<String> stabilizeVideo(String inputPath, String mode) async {
+    if (!Platform.isAndroid) return inputPath;
+    try {
+      final out = await _channel.invokeMethod<String>('stabilizeVideo', {
+        'inputPath': inputPath,
+        'mode': mode,
+      });
+      return out ?? inputPath;
+    } on PlatformException {
+      return inputPath;
+    }
+  }
+
   static Future<bool> launchGoogleLens() async {
     if (!Platform.isAndroid) return false;
     try {

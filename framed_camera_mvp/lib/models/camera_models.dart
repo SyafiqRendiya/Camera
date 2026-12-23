@@ -32,11 +32,9 @@ enum SubModeTag {
 }
 
 enum VideoStabMode {
-  off('OFF', 'No crop'),
-  ois('OIS', 'Optical'),
-  eisStandard('EIS Std', 'Balanced'),
-  eisUltra('EIS Ultra', 'Max stable'),
-  horizonLock('H-Lock', 'Gyro level');
+  ois('OIS', 'Bawaan optik'),
+  standard('OIS Std', 'Halus + gyro'),
+  ultra('ULTRA', 'Gyro smooth');
 
   final String label;
   final String hint;
@@ -363,14 +361,11 @@ class DeviceCapabilities {
   }
 
   List<VideoStabMode> get supportedVideoStabModes {
-    final modes = <VideoStabMode>[VideoStabMode.off];
-    if (supportsOis) modes.add(VideoStabMode.ois);
-    if (supportsEis) {
-      modes.add(VideoStabMode.eisStandard);
-      modes.add(VideoStabMode.eisUltra);
-    }
-    modes.add(VideoStabMode.horizonLock);
-    return modes;
+    return const [
+      VideoStabMode.ois,
+      VideoStabMode.standard,
+      VideoStabMode.ultra,
+    ];
   }
 
   factory DeviceCapabilities.fromMap(Map<dynamic, dynamic> map) {
