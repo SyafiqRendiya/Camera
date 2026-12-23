@@ -118,6 +118,8 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   bool _isCapturing = false;
   int _countdown = 0;
   File? _lastThumbnail;
+  File? _lastVideoFile;
+  bool _lastIsVideo = false;
   final List<File> _panoFrames = [];
   List<ProPreset> _presets = [];
 
@@ -131,6 +133,10 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   static const List<String> _pillModes = ['JALANAN', 'VIDEO', 'FOTO', 'POTRET', 'PRO', 'LAIN'];
   late final PageController _modePageController;
   int _pillIndex = 2; // FOTO
+  int _previewPillIndex = 2;
+  int _lastNonMorePillIndex = 2;
+  bool _modeTransitionBlur = false;
+  Timer? _modeBlurTimer;
 
   @override
   void initState() {
@@ -176,20 +182,32 @@ class _ProCameraScreenState extends State<ProCameraScreen>
     _animPhase = nowMs / 1000.0;
 
     final diff = _targetZoom - _currentZoom;
-    if (diff.abs() > 0.004) {
-      // Frame-rate independent exponential ease-out (feels silky on 60/90/120Hz!)
-      final k = 1.0 - math.exp(-12.5 * dt);
+    if (diff.abs() > 0.003) {
+      // Snappy frame-rate-independent ease-out (feels fluid on 60/90/120Hz!)
+      final k = 1.0 - math.exp(-18.0 * dt);
       _currentZoom += diff * k;
-      if ((_targetZoom - _currentZoom).abs() <= 0.008) {
+      if ((_targetZoom - _currentZoom).abs() <= 0.006) {
         _currentZoom = _targetZoom;
       }
       _zoomNotifier.value = _currentZoom;
 
-      final shouldPush = (nowMs - _lastZoomPushMs >= 24) || _currentZoom == _targetZoom;
+      final shouldPush = (nowMs - _lastZoomPushMs >= 16) || _currentZoom == _targetZoom;
       if (shouldPush && !_zoomCallInFlight) {
         _lastZoomPushMs = nowMs;
         _pushZoomHardware(_currentZoom);
       }
+    }
+  }
+
+  void _setZoomImmediate(double z) {
+    final clamped = z.clamp(_minZoom, _maxZoom);
+    _targetZoom = clamped;
+    _currentZoom = clamped;
+    _zoomNotifier.value = clamped;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!_zoomCallInFlight && nowMs - _lastZoomPushMs >= 16) {
+      _lastZoomPushMs = nowMs;
+      _pushZoomHardware(clamped);
     }
   }
 
@@ -262,6 +280,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
 
   void _applyPillModeIndex(int idx, {bool animatePage = false}) {
     final clamped = idx.clamp(0, _pillModes.length - 1);
+    final changed = clamped != _pillIndex;
     HapticFeedback.selectionClick();
     if (animatePage && _modePageController.hasClients) {
       _modePageController.animateToPage(
@@ -270,8 +289,17 @@ class _ProCameraScreenState extends State<ProCameraScreen>
         curve: Curves.easeOutCubic,
       );
     }
+    if (changed && clamped != 5 && _pillIndex != 5) {
+      _modeBlurTimer?.cancel();
+      _modeTransitionBlur = true;
+      _modeBlurTimer = Timer(const Duration(milliseconds: 220), () {
+        if (mounted) setState(() => _modeTransitionBlur = false);
+      });
+    }
     setState(() {
       _pillIndex = clamped;
+      _previewPillIndex = clamped;
+      if (clamped != 5) _lastNonMorePillIndex = clamped;
       _zoomDialExpanded = false;
       _activePopover = null;
       _showBokehBar = false;
@@ -458,6 +486,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
       _zoomDialExpanded = false;
     });
     _focusHideTimer?.cancel();
+    _modeBlurTimer?.cancel();
     _focusHideTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) setState(() => _showFocusReticle = false);
     });
@@ -576,7 +605,10 @@ class _ProCameraScreenState extends State<ProCameraScreen>
 
       await Gal.putImage(processed.path);
       if (mounted) {
-        setState(() => _lastThumbnail = processed);
+        setState(() {
+          _lastThumbnail = processed;
+          _lastIsVideo = false;
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -590,6 +622,15 @@ class _ProCameraScreenState extends State<ProCameraScreen>
   }
 
   Future<void> _openGalleryViewer() async {
+    if (_lastIsVideo && _lastVideoFile != null) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => _QuickVideoInfoView(videoFile: _lastVideoFile!),
+        ),
+      );
+      return;
+    }
     if (_lastThumbnail == null) return;
     final edited = await Navigator.push<File>(
       context,
@@ -677,6 +718,12 @@ class _ProCameraScreenState extends State<ProCameraScreen>
           );
         }
         await Gal.putVideo(finalPath);
+        if (mounted) {
+          setState(() {
+            _lastVideoFile = File(finalPath);
+            _lastIsVideo = true;
+          });
+        }
         if (mounted) {
           final reduced = gyroReport?['jitterReducedPct'];
           final msg = reduced != null
@@ -865,6 +912,16 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                             ),
                             if (_shutterFlash)
                               Container(color: Colors.black.withValues(alpha: 0.7)),
+                            IgnorePointer(
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 180),
+                                opacity: _modeTransitionBlur ? 1.0 : 0.0,
+                                child: BackdropFilter(
+                                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                                  child: Container(color: Colors.black.withValues(alpha: 0.22)),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       );
@@ -1056,7 +1113,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
             Positioned(
               left: 0,
               right: 0,
-              bottom: bottomPad + 166,
+              bottom: bottomPad + 148,
               child: ValueListenableBuilder<double>(
                 valueListenable: _zoomNotifier,
                 builder: (_, z, __) => ArcZoomDome(
@@ -1064,6 +1121,7 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                   minZoom: _minZoom,
                   maxZoom: _maxZoom,
                   onZoomChanged: (nz) => _targetZoom = nz.clamp(_minZoom, _maxZoom),
+                  onZoomImmediate: _setZoomImmediate,
                   onClose: () => setState(() => _zoomDialExpanded = false),
                 ),
               ),
@@ -1188,27 +1246,42 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                         width: 0.9,
                       ),
                       padding: EdgeInsets.zero,
-                      child: PageView.builder(
-                        controller: _modePageController,
-                        itemCount: _pillModes.length,
-                        onPageChanged: (i) => _applyPillModeIndex(i),
-                        itemBuilder: (context, i) {
-                          final active = i == _pillIndex;
-                          return GestureDetector(
-                            onTap: () => _applyPillModeIndex(i, animatePage: true),
-                            child: Center(
-                              child: AnimatedDefaultTextStyle(
-                                duration: const Duration(milliseconds: 180),
-                                style: TextStyle(
-                                  fontSize: active ? 13 : 11.5,
-                                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                                  color: active ? _accent : Colors.white.withValues(alpha: 0.55),
-                                ),
-                                child: Text(_pillModes[i], softWrap: false),
-                              ),
-                            ),
-                          );
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: (notif) {
+                          if (notif is ScrollEndNotification && _modePageController.hasClients) {
+                            final settled = (_modePageController.page ?? _previewPillIndex.toDouble()).round();
+                            if (settled != _pillIndex) {
+                              _applyPillModeIndex(settled);
+                            }
+                          }
+                          return false;
                         },
+                        child: PageView.builder(
+                          controller: _modePageController,
+                          itemCount: _pillModes.length,
+                          onPageChanged: (i) {
+                            if (_previewPillIndex != i) {
+                              setState(() => _previewPillIndex = i);
+                            }
+                          },
+                          itemBuilder: (context, i) {
+                            final active = i == _previewPillIndex;
+                            return GestureDetector(
+                              onTap: () => _applyPillModeIndex(i, animatePage: true),
+                              child: Center(
+                                child: AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 140),
+                                  style: TextStyle(
+                                    fontSize: active ? 13 : 11.5,
+                                    fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                                    color: active ? _accent : Colors.white.withValues(alpha: 0.55),
+                                  ),
+                                  child: Text(_pillModes[i], softWrap: false),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -1228,9 +1301,21 @@ class _ProCameraScreenState extends State<ProCameraScreen>
                             border: Border.all(color: Colors.white, width: 1.6),
                           ),
                           clipBehavior: Clip.antiAlias,
-                          child: _lastThumbnail != null
-                              ? Image.file(_lastThumbnail!, fit: BoxFit.cover)
-                              : const Icon(Icons.photo_outlined, color: Colors.white70, size: 26),
+                          child: _lastIsVideo && _lastVideoFile != null
+                              ? Container(
+                                  color: const Color(0xFF18181B),
+                                  child: const Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(Icons.play_circle_fill_rounded, color: _accent, size: 26),
+                                      SizedBox(height: 1),
+                                      Text('MP4', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: Colors.white70)),
+                                    ],
+                                  ),
+                                )
+                              : (_lastThumbnail != null
+                                  ? Image.file(_lastThumbnail!, fit: BoxFit.cover)
+                                  : const Icon(Icons.photo_outlined, color: Colors.white70, size: 26)),
                         ),
                       ),
                       GestureDetector(
@@ -1896,53 +1981,138 @@ class _ProCameraScreenState extends State<ProCameraScreen>
       (Icons.center_focus_strong_rounded, 'LENS', _launchGoogleLens),
     ];
 
-    return Container(
-      color: Colors.black.withValues(alpha: 0.94),
-      padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 48, 16, 20),
-      child: Column(
-        children: [
-          Expanded(
-            child: GridView.builder(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: 1.05,
-              ),
-              itemCount: items.length,
-              itemBuilder: (context, i) {
-                final it = items[i];
-                return GestureDetector(
-                  onTap: it.$3,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: Colors.white12),
+    final sheetHeight = MediaQuery.of(context).size.height * 0.54;
+    final bottomPad = MediaQuery.of(context).padding.bottom;
+
+    return Stack(
+      children: [
+        // Dimmed backdrop — tap outside sheet to cancel
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: () => _applyPillModeIndex(_lastNonMorePillIndex, animatePage: true),
+            child: Container(color: Colors.black.withValues(alpha: 0.42)),
+          ),
+        ),
+        // Half-screen rounded bottom sheet with top "Batal" button + scrollable grid
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: sheetHeight,
+          child: ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0E0E10).withValues(alpha: 0.88),
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+                  border: Border(
+                    top: BorderSide(color: Colors.white.withValues(alpha: 0.18), width: 0.9),
+                  ),
+                ),
+                padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad + 12),
+                child: Column(
+                  children: [
+                    // Drag handle
+                    Container(
+                      width: 38,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.30),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    // Top header INSIDE the rounded sheet with clear "Batal" button
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Icon(it.$1, color: Colors.white, size: 28),
-                        const SizedBox(height: 8),
-                        Text(
-                          it.$2,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                        const Text(
+                          'Lainnya',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () => _applyPillModeIndex(_lastNonMorePillIndex, animatePage: true),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.22),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: const Text(
+                              'Batal',
+                              style: TextStyle(
+                                color: _accent,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                  ),
-                );
-              },
+                    const SizedBox(height: 14),
+                    // Smooth vertically scrollable 3-column grid
+                    Expanded(
+                      child: GridView.builder(
+                        physics: const BouncingScrollPhysics(),
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
+                          childAspectRatio: 1.08,
+                        ),
+                        itemCount: items.length,
+                        itemBuilder: (context, i) {
+                          final it = items[i];
+                          return GestureDetector(
+                            onTap: it.$3,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.09),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(it.$1, color: Colors.white, size: 27),
+                                  const SizedBox(height: 7),
+                                  Text(
+                                    it.$2,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-          TextButton(
-            onPressed: () => _applyPillModeIndex(2, animatePage: true),
-            child: const Text('KEMBALI KE FOTO', style: TextStyle(color: _accent)),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -2130,6 +2300,56 @@ class _QuickGalleryView extends StatelessWidget {
       body: Center(
         child: InteractiveViewer(
           child: Image.file(imageFile, fit: BoxFit.contain),
+        ),
+      ),
+    );
+  }
+}
+
+/// Clean confirmation viewer when tapping the bottom-left thumbnail after recording a video.
+class _QuickVideoInfoView extends StatelessWidget {
+  final File videoFile;
+
+  const _QuickVideoInfoView({required this.videoFile});
+
+  @override
+  Widget build(BuildContext context) {
+    final name = videoFile.path.split('/').last;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: const Text('Video Tersimpan', style: TextStyle(fontSize: 16)),
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.play_circle_fill_rounded, color: Color(0xFFFACC15), size: 72),
+              const SizedBox(height: 16),
+              const Text(
+                'Video sudah tersimpan di Galeri HP kamu',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white, fontSize: 15.5, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                name,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              const SizedBox(height: 18),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text(
+                  'Kembali ke Kamera',
+                  style: TextStyle(color: Color(0xFFFACC15), fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
